@@ -192,6 +192,34 @@ def cmd_verify(args) -> int:
     return 0
 
 
+def cmd_convert(args) -> int:
+    """NSO → ELF. Saída em analysis/elf/ (ignorada pelo git: é derivada do dump)."""
+    import nso2elf
+
+    if cmd_verify(argparse.Namespace(dump=None)) != 0:
+        return 1  # nunca converte uma build que não seja a travada
+    cfg = tomllib.loads(CONFIG.read_text(encoding="utf-8"))
+    exefs = ROOT / cfg["target"]["dump_dir"] / "exefs"
+    out_dir = ROOT / "analysis" / "elf"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    print()
+    for name in NSO_FILES:
+        n = nso.load(exefs / name)
+        elf, info, syms = nso2elf.convert(n)
+        (out_dir / f"{name}.elf").write_bytes(elf)
+        # shndx == 0 (SHN_UNDEF) => símbolo IMPORTADO de outro módulo.
+        imports = [s for s in syms if s["shndx"] == 0 and s["name"]]
+        exports = [s for s in syms if s["shndx"] != 0 and s["name"]]
+        (out_dir / f"{name}.symbols.json").write_text(
+            json.dumps({"imports": [s["name"] for s in imports],
+                        "exports": {s["name"]: s["value"] for s in exports}}, indent=1),
+            encoding="utf-8")
+        print(f"  {name:8s} -> analysis/elf/{name}.elf  ({len(elf) / 2**20:6.1f} MiB)  "
+              f"dynsym={info.nsyms}  imports={len(imports)}  exports={len(exports)}  "
+              f"rela={info.tags.get('RELASZ', 0) // 24}  plt={info.tags.get('PLTRELSZ', 0) // 24}")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -202,6 +230,8 @@ def main() -> int:
     p = sub.add_parser("verify", help="confere o dump contra config/target.toml")
     p.add_argument("--dump", default=None)
     p.set_defaults(func=cmd_verify)
+    p = sub.add_parser("convert", help="converte os NSOs em ELF (analysis/elf/)")
+    p.set_defaults(func=cmd_convert)
     args = ap.parse_args()
     return args.func(args)
 

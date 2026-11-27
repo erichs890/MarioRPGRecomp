@@ -17,7 +17,7 @@ _Última atualização: 2026-11-27 (sessão 1)_
 
 | # | Marco                                   | Estado | Data / evidência |
 |---|-----------------------------------------|--------|------------------|
-| 1 | `verify` aceita a build e `convert` gera os ELFs | ½ — `verify` OK; `convert` pendente | 2026-11-27: `verify: OK — build 1.0.1 / main 97f9664c…`; dump falso → `RECUSADO` |
+| 1 | `verify` aceita a build e `convert` gera os ELFs | ✅ | 2026-11-27: `verify: OK — build 1.0.1 / main 97f9664c…`; dump falso → `RECUSADO`; `tests/test_convert.py` → `convert: OK` (4 ELFs, `nnMain @ 0x62df30`) |
 | 2 | `lift` + `compile` + `link` → executável | — | |
 | 3 | Chega em `nnMain` sem crash             | — | |
 | 4 | Unity inicializa                        | — | |
@@ -42,17 +42,32 @@ Achados:
 - Strings em `main`: `CRI Atom library`, `nvnBootstrapLoader`, `nnMain`.
 - romfs: 1934 arquivos, 6,8 GB; áudio CRI (`.acb/.awb`), vídeos `.usm`.
 
-Pendente na Fase 0:
-- `convert` (NSO → ELF em `analysis/`). Plano: escrever o conversor no próprio
-  `stella.py` (já temos os segmentos descomprimidos; falta montar ELF com
-  PT_LOAD + PT_DYNAMIC a partir do MOD0) e/ou usar nx2elf / GhidraSwitchLoader.
+- `tools/nso2elf.py` + `stella.py convert`: 4 ELFs em `analysis/elf/` e um
+  `<módulo>.symbols.json` com imports/exports. `tests/test_convert.py` passa.
+- `main`: 987 imports (950 no `sdk`, 31 no `subsdk0`, 6 não resolvidos —
+  hipótese: weak), 51 exports, 248 216 relocações, `nnMain @ 0x62df30`.
+- Imports por namespace: hid 122, os 100, friends 57, audio 51, fs 43, ec 39,
+  account 26, socket 25, swkbd 24, irsensor 24, oe 20; libc ~245; `nvn*` só 1
+  (`nvnBootstrapLoader` — o resto da NVN é obtido por ponteiro em runtime).
+
+Pendente na Fase 0: validar os ELFs numa ferramenta externa (Ghidra/readelf).
+
+## Bloqueio: REA sem backend
+
+`open_binary` funciona, mas qualquer análise falha com `provider_unavailable`:
+- Ghidra: `GHIDRA_INSTALL_DIR` não definido (pede Ghidra 12.1.x) **e** o REA
+  informa que no Windows o provider Ghidra só aceita PE — ELF arm64 é recusado.
+- Hopper: só macOS. IDA e Kuna: não configurados.
+Alternativas: (a) rodar REA/Ghidra no WSL/Linux; (b) Rizin via REA
+(`execute_rizin_command`), se instalado; (c) IDA; (d) Ghidra headless direto
+com scripts próprios, sem o REA.
 
 ## Ambiente (o que falta instalar)
 
 Disponível: Python 3.15, git, ffmpeg.
 **Faltando:** clang ≥ 19 + lld, cargo (Rust), CMake/Ninja, Vulkan SDK + glslang,
 SDL3, Ghidra (+ GhidraSwitchLoader), Il2CppDumper/Cpp2IL. REA MCP conectado,
-backend ainda não verificado (`rea doctor`).
+**sem backend utilizável** (ver bloqueio acima).
 
 ## Perguntas abertas / hipóteses
 
@@ -63,6 +78,7 @@ backend ainda não verificado (`rea doctor`).
 
 ## Próximos 3 passos
 
-1. Implementar `stella.py convert` (NSO → ELF) e validar abrindo no REA.
-2. Rodar `rea doctor`, confirmar backend; clonar Witch-Time em `reference/`.
-3. Instalar toolchain (LLVM/clang, Rust, Vulkan SDK, SDL3) e Il2CppDumper.
+1. Destravar um backend de análise (decisão do usuário: WSL+Ghidra, Rizin ou IDA).
+2. Clonar Witch-Time em `reference/` e escrever `docs/arquitetura-referencia.md` (Fase 1).
+3. Gerar `analysis/hle_surface.csv` a partir de `main.symbols.json` + contagem
+   de call sites (Fase 2.1) e instalar o toolchain (LLVM, Rust, Vulkan SDK, SDL3).

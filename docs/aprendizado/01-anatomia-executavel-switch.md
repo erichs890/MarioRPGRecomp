@@ -163,7 +163,67 @@ Observação para a Fase 7: o jogo traz vídeos **USM** (formato da CRI), mas
 também carrega o módulo `multimedia` da Nintendo. Ainda não sabemos qual dos
 dois decodifica os vídeos — fica registrado como pergunta aberta.
 
-## 1.7 Resumo
+## 1.7 De NSO para ELF (`convert`)
+
+Ghidra, Rizin, objdump e o nosso futuro lifter entendem **ELF**, não NSO. O
+[`nso2elf.py`](../../tools/nso2elf.py) reempacota os mesmos bytes num ELF64
+AArch64 — o código não muda, só os cabeçalhos.
+
+A peça-chave é o **MOD0**. Os primeiros 8 bytes do `.text` de todo módulo são
+uma instrução e um `u32` com o offset de um pequeno cabeçalho `MOD0`, que por
+sua vez aponta para a tabela `.dynamic`, os limites do `.bss` e o
+`.eh_frame_hdr`. É por aí que o `rtld` do console se orienta, e nós também:
+
+```mermaid
+flowchart LR
+    T0["text+4: offset"] --> MOD0
+    MOD0 --> DYN[".dynamic"]
+    MOD0 --> BSS["bss início/fim"]
+    MOD0 --> EH[".eh_frame_hdr<br/>(unwinding de exceções)"]
+    DYN --> SYM[".dynsym / .dynstr<br/>imports e exports"]
+    DYN --> REL[".rela.dyn / .rela.plt<br/>relocações"]
+    DYN --> INIT[".init_array<br/>construtores globais"]
+```
+
+A `.dynamic` é uma lista de pares (tag, valor): `DT_SYMTAB` diz onde está a
+tabela de símbolos, `DT_RELA` onde estão as relocações, e assim por diante.
+Um detalhe curioso: ela não diz *quantos* símbolos existem — isso se deduz da
+tabela de hash (`DT_HASH`/`DT_GNU_HASH`).
+
+Resultado em `analysis/elf/` (fora do git):
+
+| Módulo    | Símbolos | Imports | Exports | Relocações |
+|-----------|----------|---------|---------|------------|
+| `main`    | 1039     | 987     | 51      | 248 216    |
+| `sdk`     | 27 408   | 13      | 27 394  | 34 272     |
+| `subsdk0` | 11 547   | 660     | 10 886  | 19 189     |
+| `rtld`    | 20       | 19      | 0       | 39         |
+
+Leituras importantes dessa tabela:
+
+- O `main` **exporta só 51 símbolos** (entre eles `nnMain`, em `0x62df30`, e
+  `malloc`/`free`/`operator new`, que o SDK chama de volta). Os ~35 MiB de
+  código restantes não têm nome nenhum no binário — por isso os metadados
+  IL2CPP (Fase 3) são tão valiosos.
+- O `main` **importa 987 símbolos**: 950 resolvem no `sdk`, 31 no `subsdk0`.
+  Os 6 restantes (`__rel_dyn_start`, `nnProfilerInitialize`, ...) não existem
+  em módulo nenhum; a hipótese é que sejam símbolos *weak* (opcionais).
+- Essa lista de 987 nomes **é** a superfície de HLE. Por namespace: `nn::hid`
+  122, `nn::os` 100, `nn::friends` 57, `nn::audio` 51, `nn::fs` 43, `nn::ec`
+  39, `nn::account` 26, `nn::socket` 25, e ~245 funções C (libc).
+- As 248 mil relocações do `main` são quase todas `R_AARCH64_RELATIVE`:
+  ponteiros dentro de `.data` (vtables, tabelas do IL2CPP) que precisam ser
+  somados ao endereço base. O recompilador terá que tratá-las.
+
+### Como sabemos que a conversão está certa?
+
+[`tests/test_convert.py`](../../tests/test_convert.py) relê cada ELF com um
+leitor **independente** do conversor e confere: bytes dos segmentos idênticos
+aos do NSO, seções dentro da imagem, todo símbolo com nome válido, toda
+relocação apontando para dentro do módulo, e `nnMain` dentro do `.text`.
+Falta ainda a validação por uma ferramenta externa (Ghidra/readelf).
+
+## 1.8 Resumo
 
 - Um jogo de Switch extraído = `exefs` (código) + `romfs` (dados).
 - O código vem em **NSOs**: cabeçalho + segmentos text/ro/data comprimidos em
