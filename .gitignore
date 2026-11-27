@@ -1,0 +1,38 @@
+# =====================================================================
+# stella-recomp — NADA do dump nem derivado dele entra no git.
+# (mesma política do Witch-Time)
+# =====================================================================
+
+# O dump do usuário (pasta com o Title ID) e qualquer cópia dele
+/0100BC0018138000/
+/dump/
+*.nso
+*.nca
+*.nsp
+*.xci
+*.keys
+
+# Tudo que é gerado a partir do dump
+/targets/
+/build/
+/cache/
+/analysis/
+/runtime/gen/
+
+# Repositórios de referência clonados (somente leitura, têm seu próprio git)
+/reference/
+
+# Bancos do Ghidra / REA
+*.gpr
+*.rep/
+*.lock
+*.lock~
+
+# Python / editores / SO
+__pycache__/
+*.pyc
+.venv/
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

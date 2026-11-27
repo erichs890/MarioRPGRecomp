@@ -1,0 +1,65 @@
+# config/target.toml — GERADO por `tools/stella.py inventory`.
+# Trava UMA build do jogo. `verify` recusa qualquer outra.
+# Contém só hashes e metadados; nenhum conteúdo do jogo.
+
+[target]
+codename = "Stella"
+title = "Super Mario RPG (Nintendo Switch, 2023)"
+locked_on = "2026-11-27"
+dump_dir = "0100BC0018138000"
+program_id = "0100bc0018138000"
+game_version = "1.0.1"  # PlayerSettings.bundleVersion (heurística)
+unity_version = "2021.3.15f1"
+nintendo_sdk = "NintendoSdk_nnSdk-14_3_1-Release"
+il2cpp_metadata_version = 29  # magic 0xfab11baf
+
+[npdm]
+name = "Application"
+program_id = "0100bc0018138000"
+is_64bit = true
+main_thread_priority = 44
+main_thread_core = 0
+main_thread_stack_size = "0x100000"
+
+[exefs.main]
+sha256 = "7da4288368b14543473092ed5f30fc9fe47aad0d30ccf87894961f6889c78c6e"
+build_id = "97f9664cfb2721546954cdeb3b303a4c"
+bss_size = 0x1320f70
+text = { mem_offset = 0x0, size = 0x2323df8 }
+ro = { mem_offset = 0x2324000, size = 0xea2624 }
+data = { mem_offset = 0x31c7000, size = 0x8d2090 }
+
+[exefs.sdk]
+sha256 = "adc1ae2f67c278b7501312a0a3a410585c2e33db0fa6b6733672904e6e87c960"
+build_id = "2587a39ac2547a780ec0e4b77e22afab5c30c3ad"
+bss_size = 0xbefc8
+text = { mem_offset = 0x0, size = 0x5dc540 }
+ro = { mem_offset = 0x5dd000, size = 0x6b9fd0 }
+data = { mem_offset = 0xc97000, size = 0x67038 }
+
+[exefs.subsdk0]
+sha256 = "aa9dd7e5a20cba0e850e68967e380be58de8e3de19fdd93c5a60486b4e0901f0"
+build_id = "75c83c09e25f9a4e60bd960815722e8663c3cb26"
+bss_size = 0x119cc0
+text = { mem_offset = 0x0, size = 0x33ec20 }
+ro = { mem_offset = 0x33f000, size = 0x210414 }
+data = { mem_offset = 0x550000, size = 0x30340 }
+
+[exefs.rtld]
+sha256 = "a80d86eb5ae6ddec62c78e06d5ebf45142a7e2f173d0bfd9da224526d1872e47"
+build_id = "e485424c432e44a86938aabf35d8277ebd208cb0"
+bss_size = 0xd48
+text = { mem_offset = 0x0, size = 0x1750 }
+ro = { mem_offset = 0x2000, size = 0xd88 }
+data = { mem_offset = 0x3000, size = 0x2b8 }
+
+[exefs."main.npdm"]
+sha256 = "e4f02b7ad7da41cb495c51d91ec518da301f3b193de2175f135ed4494f173339"
+
+[romfs]
+"Data/Managed/Metadata/global-metadata.dat" = "adee2f91e08df2f73e7fd85de68673d275d8a7b837c801072695c0238d1ede98"
+"Data/globalgamemanagers" = "965f9e79874c3093692e8d7c3cfb9b2c41f3afd607725ad139070cc00827b04f"
+"Data/ScriptingAssemblies.json" = "54238e7d5d73dffcc57d3eee1e9497ad056ba6a6b0362cb1b4a8f12c70114b29"
+"Data/boot.config" = "d55419ca77cfad9bc3b22a0892b5fe3b6db51e180fbb6ea92b2d0b545137e55b"
+file_count = 1934
+total_bytes = 6820991879
