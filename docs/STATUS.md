@@ -52,6 +52,23 @@ Achados:
 
 Pendente na Fase 0: validar os ELFs numa ferramenta externa (Ghidra/readelf).
 
+## Fase 1 — Estudo da referência (concluída 2026-11-27)
+
+- Witch-Time clonado em `reference/witch-time/` (commit `e82d8b1`, ignorado pelo git).
+- [`docs/arquitetura-referencia.md`](arquitetura-referencia.md): mapa genérico ×
+  específico de B3, lições de boot, riscos e **decisão**.
+- Capítulo 2 escrito.
+- **Decisão:** reaproveitar lifter (`tools/wtbuild/src/lifter`) + runtime do
+  Witch-Time por importação (commit separado, `UPSTREAM.md`, marcas `[stella]`),
+  **sem** `src/switch/` (descriptografia de NCA) e sem o código específico de B3.
+- Cobertura preliminar (por nome, estimativa): o runtime do WT tem handler para
+  ~348 dos 987 imports (35%); NVN 533 de 535 entradas.
+- Buracos conhecidos: **AudioRenderer** (WT só tem AudioOut); `friends`/`ec`/
+  `swkbd`/`irsensor`/`socket` sem handler (provável stub); 2 funções NVN.
+- Riscos novos: GC Boehm do IL2CPP (varredura conservadora de pilha/registros e
+  suspensão de threads) e tamanho do `.text` (~8,8 M instruções).
+- B2recomp e ssbu-recomp não foram clonados (o WT já carrega o código deles).
+
 ## Bloqueio: REA sem backend
 
 `open_binary` funciona, mas qualquer análise falha com `provider_unavailable`:
@@ -72,13 +89,18 @@ SDL3, Ghidra (+ GhidraSwitchLoader), Il2CppDumper/Cpp2IL. REA MCP conectado,
 ## Perguntas abertas / hipóteses
 
 - H1: a versão é 1.0.1 (string em `globalgamemanagers`) — confirmar com UnityPy.
-- H2: vídeos USM são decodificados pela CRI em software ou pelo `nn::movie` do
-  `subsdk0`? Investigar na Fase 2/7.
+- H2: o `main` importa 31 símbolos `movie::` (Extractor/Decoder) do `subsdk0` →
+  hipótese: CRI demultiplexa o USM e o H.264 vai para `movie::Decoder`. Confirmar
+  achando os call sites (Fase 2/7).
+- H3: os 6 imports não resolvidos do `main` são weak.
 - Falta um arquivo `LICENSE` com o texto completo da GPL-3.0.
 
 ## Próximos 3 passos
 
-1. Destravar um backend de análise (decisão do usuário: WSL+Ghidra, Rizin ou IDA).
-2. Clonar Witch-Time em `reference/` e escrever `docs/arquitetura-referencia.md` (Fase 1).
-3. Gerar `analysis/hle_surface.csv` a partir de `main.symbols.json` + contagem
-   de call sites (Fase 2.1) e instalar o toolchain (LLVM, Rust, Vulkan SDK, SDL3).
+1. Fase 2.1/2.2 sem depender do REA: `analysis/hle_surface.csv` (símbolo, nº de
+   call sites contando `bl` para cada stub da PLT, categoria) e `docs/hle_gap.md`.
+2. Destravar um backend de análise (WSL+Ghidra ou IDA) para xrefs/pseudocódigo;
+   até lá, usar desmontagem própria/objdump quando o toolchain estiver instalado.
+3. Instalar toolchain (LLVM ≥ 19 com alvo AArch64, Rust, Vulkan SDK, SDL3) e
+   rodar o `wtbuild lift` do Witch-Time sobre o nosso `main.elf` para a primeira
+   medição da Fase 4.
