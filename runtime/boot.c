@@ -264,7 +264,7 @@ static DWORD WINAPI guest_main(LPVOID arg) {
     trace_printf("=== phase 3: nnMain\n");
     call_guest(&c, NN_MAIN);
     { void clib_run_atexit(Ctx *c); clib_run_atexit(&c); }   /* clib.c: functions registered with atexit, as a normal exit does */
-    { void achievements_shutdown(void); achievements_shutdown(); }   /* [witchtime] Recomp Achievements */
+    /* [stella] no achievements_shutdown(): never started */
 
     printf("\nnnMain returned.\n");
     print_import_summary(stdout);
@@ -330,15 +330,17 @@ static int b3_main(int argc, char **argv) {
     register_unwind_imports();               /* installs the unwinder the C++ runtime calls on a throw */
     { void register_r2_imports(void); register_r2_imports(); }   /* [Recomps#1] R2: our SDK 3.6.0 imports (r2_imports.c); register_sdk2 below only fills gaps */
     { void register_b3_imports(void); register_b3_imports(); }   /* [witchtime] Bayonetta 3's SDK 13.3.2 imports (b3_imports.c) */
+    { void register_stella_imports(void); register_stella_imports(); }   /* [stella] Super Mario RPG / Unity (stella_imports.c) */
     { void program_switch_take(void); program_switch_take(); }   /* [witchtime] a launch parameter left by the other program (issue 115) */
-    { void options_row_install(void); options_row_install(); }   /* [witchtime] the PC Settings row of the game's Options screen */
+    /* [stella] not Bayonetta 3: options_row_install() reads B3's Options-screen tables at fixed addresses of its main
+     * (it was the first crash of our boot: options_row_install+0x98, reading an address that is not mapped here) */
     register_sdk2_imports();                 /* SDK families (lifted sdk.elf code + offline service answers): fills only; after the C runtime because its self-test needs every handler */
     { void audit_startup(void); audit_startup(); }   /* hostrt.c: fake audit / WT_STRICT (plan\FAKE_AUDIT.md) */
     /* [witchtime] `<main.elf> --pkz-dump <folder | -> [filter...]`: the RomFS archives through the game's own Kraken decoder, no window (pkz_dump.c) */
     if (argc > 3 && !strcmp(argv[2], "--pkz-dump")) { int pkz_dump(const char *, char **, int); return pkz_dump(argv[3], argv + 4, argc - 4); }
     display_init();
-    { void presence_start(void); presence_start(); }      /* [witchtime] Discord Rich Presence */
-    { void achievements_start(void); achievements_start(); } /* [witchtime] Recomp Achievements */
+    /* [stella] not Bayonetta 3: no presence_start() (Discord Rich Presence read from B3's game state) and no
+     * achievements_start() (B3's achievement list) */
     int seconds = argc > 2 ? atoi(argv[2]) : 0;      /* no number = no time limit (a player's launch); tests pass theirs */
 #ifdef __APPLE__
     /* [witchtime] macOS: this thread, the program's first, is the only one the window's events can be read on: it reads

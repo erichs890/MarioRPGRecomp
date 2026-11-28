@@ -334,6 +334,16 @@ static void os_SetThreadName(Ctx *c) {               /* the guest string may be 
 }
 static void os_GetCurrentThread(Ctx *c) { RET(t_thread ? t_thread : (uint64_t)g_main_thread); }
 static Obj *thread_obj(uint64_t key);
+/* [stella] nn::os::GetCurrentStackInfo(uintptr_t *outStack, size_t *outSize): the lowest address and the size of the
+ * calling thread's stack. IL2CPP's garbage collector asks for it at start (main 0x710062cf14): it scans the stack
+ * for object pointers conservatively, so the range must be the GUEST stack (where the lifted code keeps the game's
+ * locals), not the host's. Main thread: the stack boot.c made from main.npdm's size; others: what CreateThread got. */
+static void os_GetCurrentStackInfo(Ctx *c) {
+    uint64_t base = g_main_stack_base, size = g_main_stack_size;
+    if (t_thread) { Obj *o = obj(t_thread); if (o->stack) { base = o->stack; size = o->stack_size; } }
+    if (A0) wr64(A0, base);
+    if (A1) wr64(A1, size);
+}
 static void os_GetThreadId(Ctx *c) { Obj *o = obj(A0); RET(o->thread ? GetThreadId(o->thread) : GetCurrentThreadId()); }
 static void os_GetThreadCurrentPriority(Ctx *c) { Obj *o = obj(A0 ? A0 : (uint64_t)(uintptr_t)g_main_thread); RET((uint64_t)(o->priority ? o->priority : OS_DEFAULT_PRIORITY)); }   /* [witchtime] program 1 */
 static void os_YieldThread(Ctx *c) { (void)c; SwitchToThread(); }
@@ -621,6 +631,7 @@ static const ImportDef thread_imports[] = {
     {OS("12CreateThreadEPNS0_10ThreadTypeEPFvPvES3_S3_mi"), os_CreateThread},
     {OS("12CreateThreadEPNS0_10ThreadTypeEPFvPvES3_S3_mii"), os_CreateThreadOnCore},
     {OS("20GetCurrentCoreNumberEv"), os_GetCurrentCoreNumber},
+    {OS("19GetCurrentStackInfoEPmS1_"), os_GetCurrentStackInfo},      /* [stella] */
     {OS("11StartThreadEPNS0_10ThreadTypeE"), os_StartThread}, {OS("10WaitThreadEPNS0_10ThreadTypeE"), os_WaitThread},
     {OS("13DestroyThreadEPNS0_10ThreadTypeE"), os_DestroyThread}, {OS("13SetThreadNameEPNS0_10ThreadTypeEPKc"), os_SetThreadName},
     {OS("17SetThreadCoreMaskEPNS0_10ThreadTypeEim"), os_SetThreadCoreMask},

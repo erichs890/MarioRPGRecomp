@@ -185,11 +185,15 @@ void sdk_host_call(Ctx *c, int index) {
     if (!f) {
         const char *name = sdk_host_names[index];
         for (int i = 0; i < g_override_count && !f; i++) if (strcmp(g_override[i].name, name) == 0) f = g_override[i].fn;
-        if (!f) f = import_lookup_any(name);
+        /* [stella] a function the GAME defines wins over a host handler of the same name, as on the console (rtld binds the
+         * SDK's malloc / free / operator new / delete to main's exports). Before, a spare host handler was looked up first:
+         * the lifted libc++ std::string allocated with the host's malloc and freed with the game's free, which stopped in
+         * "StandardAllocator::Free: ... is not a live block". Explicit overrides (sdk_host_override) still come first. */
         if (!f) {                                           /* malloc & co: functions the GAME defines and the SDK imports */
             uint64_t g = game_symbol(name);
             if (g) { call_indirect(c, g); return; }
         }
+        if (!f) f = import_lookup_any(name);
         if (!f) {
             printf("\nsdklift: lifted SDK code (f_%llx) calls %s, which has no host handler.\n", (unsigned long long)c->fn, name);
             guest_trap("lifted SDK code called a function without a host handler", c->x[30] - 4);

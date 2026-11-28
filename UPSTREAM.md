@@ -75,3 +75,27 @@ continuam byte a byte iguais aos do upstream).
   do llvm-mingw 20261117 essa biblioteca não exporta mais `ldexp` (foi para a
   `libmingwex.a`), e o código liftado a chama (conversões de ponto fixo de
   `rt_ext.h` com nº de bits variável). Sem isso: `undefined symbol: ldexp`.
+
+### 2026-11-28 — boot até o `nnMain` e a inicialização do IL2CPP
+
+Arquivo novo (próprio): `runtime/stella_imports.c` — handlers de imports que o
+runtime herdado não tinha (memória virtual do `nn::os`, seção crítica interna
+do Horizon, libm/libc simples, `pthread_key_*`, `clock_gettime`, `_setjmp`
+para o GC, etc.). Cada handler explica no comentário por que apareceu.
+
+Alterações em arquivos copiados (marcadas `[stella]`):
+
+- `runtime/boot.c`: sem `options_row_install()`, `presence_start()`,
+  `achievements_start()/shutdown()` (específicos de B3; o primeiro era o crash
+  inicial); chama `register_stella_imports()`.
+- `tools/wtbuild/src/link.rs`: `stella_imports.c` na lista de fontes do runtime.
+- `runtime/nnlibc2.c`: `fseek` / `ftell` sobre o modelo de arquivo existente.
+- `runtime/os_threads.c`: `nn::os::GetCurrentStackInfo` (pilha do JOGO da thread).
+- `runtime/sdklift_rt.c`: em `sdk_host_call`, um símbolo que o JOGO define vence
+  um handler do host de mesmo nome (como o rtld do console faz com `malloc`,
+  `free`, `operator new/delete`).
+- `lifter/sdklift_roots.txt` / `sdklift_install.txt`: `cut` de
+  `InternalCriticalSectionImplByHorizon::IsLockedByCurrentThread`; raízes novas:
+  construtor de `nn::hid::VibrationConverter` e 14 funções de `std::string`
+  (libc++) que o jogo importa do sdk — liftadas do sdk do jogador (122 funções
+  do sdk no total, antes 96).

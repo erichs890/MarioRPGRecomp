@@ -74,6 +74,7 @@ const HOST_SOURCES: &[&str] = &[
     "hitch.c",
     "r2_imports.c",
     "b3_imports.c",
+    "stella_imports.c", // [stella] imports de Super Mario RPG / Unity que o runtime herdado não tinha
     "watch.c",
     "pkz_dump.c",
     "gamedll.c",

@@ -19,8 +19,8 @@ _Última atualização: 2026-11-28 (sessão 1)_
 |---|-----------------------------------------|--------|------------------|
 | 1 | `verify` aceita a build e `convert` gera os ELFs | ✅ | 2026-11-27: `verify: OK — build 1.0.1 / main 97f9664c…`; dump falso → `RECUSADO`; `tests/test_convert.py` → `convert: OK` (4 ELFs, `nnMain @ 0x62df30`) |
 | 2 | `lift` + `compile` + `link` → executável | ✅ | 2026-11-28: `link: ok` — `build/game.dll` 202 MB (752 objetos), `build/witch-time-game.exe` 7,4 MB, `build/wt_glslang.dll` |
-| 3 | Chega em `nnMain` sem crash             | em andamento | 2026-11-28: imagem mapeada em `0x7100000000` e relocada; crash do host antes de chamar o jogo (ver abaixo) |
-| 4 | Unity inicializa                        | — | |
+| 3 | Chega em `nnMain` sem crash             | ✅ | 2026-11-28: log `[phase 2] 288 static constructors` → `[phase 3] nnMain` (`build/run.log`); `nnMain` roda centenas de chamadas antes de parar |
+| 4 | Unity inicializa                        | em andamento | 2026-11-28: o player lê `boot.config`, monta `rom:` e o libil2cpp abre o `global-metadata.dat`; para na inicialização do IL2CPP (ver abaixo) |
 | 5 | Primeiro frame via Vulkan               | — | |
 | 6 | Logos / título com áudio                | — | |
 | 7 | Controle do Mario no mapa               | — | |
@@ -134,32 +134,58 @@ Armadilhas encontradas:
 Atenção: `targets/romfs` são hard links para os arquivos do dump — apagar
 `targets/` é seguro, mas **editar** um arquivo ali altera o dump.
 
-### Primeira execução (2026-11-28)
+### Ciclo de boot (2026-11-28) — como rodar
 
 ```
-cd build/run
-WT_STRICT=report WT_ROMFS=<repo>/targets/romfs ../witch-time-game.exe ../../targets/exefs/main.elf
+tools/run.sh 40        # religa o runtime, roda 40 s com WT_STRICT=report, log em build/run.log
 ```
-(com `source tools/env.sh` antes, para achar SDL3.dll e as DLLs do FFmpeg)
+Trace de todas as chamadas de import: `build/run/boot_trace.txt`.
 
-O que funciona, segundo o log (`build/run1.log`):
-- `host address table: 154103 entries`;
-- `image mapped at 0x7100000000: 245957 relative relocations, 2251 to imported
-  symbols, 8 to undefined weak symbols (null), 0 unhandled` — confirma H3 em
-  parte (8 relocações para símbolos weak nulos);
-- proteção da imagem aplicada.
+O que foi resolvido, na ordem em que o boot parou:
 
-Onde para: `HOST EXCEPTION 0xc0000005 at host address 00000001401174F8, reading
-address 0xffffffffffffffff`, **dentro do runtime** (não em código do jogo),
-logo depois das mensagens `nnmisc: "<símbolo>" is not an import of the game
-(typo?)` — ou seja, durante o registro de handlers/inicialização, antes de
-qualquer import ser chamado (`imports reached: 0`). `llvm-symbolizer` não
-resolveu o endereço com o `.pdb`; **hipótese**: algum registro específico de
-B3 (`b3_imports.c`, `game_shim_eh.c`, pcmenu) lê uma tabela/endereço que não
-existe no nosso `main`. Próximo passo de depuração: mapear o endereço para a
-função (`llvm-pdbutil`/`llvm-objdump -d` no exe, ou rodar sob `lldb`).
+| # | Onde parou | Causa | Correção |
+|---|---|---|---|
+| 1 | crash do host em `options_row_install+0x98` | código do menu de Opções de B3 lê tabelas em endereços fixos do `main` dele | chamadas específicas de B3 removidas de `boot.c` |
+| 2 | escrita em `0xfffe0` num construtor estático | `nn::os::AllocateAddressRegion` sem handler | família de memória virtual (`VirtualAlloc` reserve/commit) |
+| 3 | `StandardAllocator::Initialize: buffer too small` | `IsVirtualAddressMemoryEnabled = true` leva a um modo que o alocador herdado não modela | responde `false` (caminho `SetMemoryHeapSize`) |
+| 4 | SDK liftado chama `InternalCriticalSectionImplByHorizon::Leave` | mutex recursivo do SDK 14 usa a seção crítica do kernel | palavra de trava modelada no host; `cut` de `IsLockedByCurrentThread` |
+| 5 | SDK liftado chama `logb` | construtor de `VibrationConverter` liftado usa libm interna | handlers de libm para o código do SDK |
+| 6 | `AbortImpl` no `nnMain` | fila de stubs: `GetSystemTickOrdered`, `pthread_key_*`, prioridades, `fseek/ftell`, `isspace`, `NotNullImpl`... | três lotes de handlers em `stella_imports.c` |
+| 7 | abort depois de `open("/dev/stdout")` | a Unity abre o próprio stdout para o log | `open` devolve 1/2 para stdout/stderr |
+| 8 | `[libil2cpp] ERROR: Could not open rom:/Data/Managed/Metadata/global-metadata.dat` | `nn::fs::IsMounted("rom")` respondia falso | `rom` conta como montado |
+| 9 | `StandardAllocator::Free: ... not a live block` (1ª hipótese) | `std::string` liftado alocava no host e liberava no jogo | símbolos do jogo vencem handlers do host em `sdk_host_call`; `strdup`/`posix_memalign` pelo alocador do jogo |
 
-Efeito colateral: o runtime escreve `config/graphics.ini` (ignorado pelo git).
+**Onde está parado agora** (todos os 118 imports alcançados têm handler; 249 chamadas):
+
+```
+GUEST TRAP: nn::mem::StandardAllocator::Free: 0x725407b0 is not a live block of allocator 0x7103d832d0 (0x750053f27c)
+guest call stack: f_710007e330 <- f_7100067360 <- f_710005e35c <- f_7100058848 <- f_710003f580 <- f_71005b7100 <- nnMain
+```
+Evidência do trace: `f_710007e330`... chama três vezes seguidas o destrutor de
+`std::string` (`D2Ev`, liftado do sdk) sobre o MESMO objeto de pilha
+(`x0=6f8ef888`, de `main 0x71000673e4`), com `x2` = 0x11, 0xf, 0. Na terceira o
+objeto está em "modo longo" com ponteiro `0x725407b0`, que não é do heap do
+jogo (o heap fica em `0x1420a0000+`). O endereço é idêntico em todas as
+execuções.
+
+Hipóteses, por ordem de suspeita (nenhuma confirmada):
+1. o objeto é preenchido por uma função que devolve `std::string` por `x8`
+   (sret) e que na 3ª iteração falha/retorna cedo — olhar `0x7100067360`..
+   `0x71000673e4` no desmontador;
+2. mistura de implementações de `std::string`: alguns métodos são handlers do
+   host (`runtime/libcxx.c`, p.ex. `append(const char*)`) e outros agora são
+   liftados do sdk — se as duas não concordarem em algum detalhe do layout
+   (capacidade, flag de modo longo), o destrutor liftado lê lixo;
+3. uma das ~1 480 instruções NEON não traduzidas ou um bug do lifter nesse caminho
+   (menos provável: `guest_unimpl` pararia com mensagem própria).
+Para investigar: desmontar `0x71000673a0–0x7100067400` (precisa de backend de
+análise ou `llvm-objdump -d` do `targets/exefs/main.elf`) e ligar `WT_TRACE`
+mais detalhado em volta da chamada 246.
+
+Pontos a revisar depois (atalhos conscientes, todos comentados no código):
+`IsMounted` só conhece `rom`; `GetRamDiskBufferSize` e `NotNullImpl` são
+hipóteses; prioridades de thread fixas em 44; `_setjmp` só despeja registradores
+para o GC (sem `longjmp`); destrutores de `pthread_key_create` não rodam.
 
 ## Fase 4 — primeira medição (adiantada, 2026-11-28)
 
@@ -193,9 +219,12 @@ Nada foi compilado ainda (marco 2 continua aberto).
 
 ## Próximos 3 passos
 
-1. Marco 3: achar a função do crash em `witch-time-game.exe` (`0x1401174f8`),
-   remover/neutralizar os registros específicos de B3 no runtime e chegar a
-   `nnMain`; depois seguir o ciclo "roda → para → corrige" com `WT_STRICT=report`.
+1. Resolver o `StandardAllocator::Free` acima (desmontar o trecho com
+   `llvm-objdump -d --start-address=0x67360 --stop-address=0x67400` sobre
+   `analysis/elf/main.elf`, endereços relativos) e seguir o ciclo até os logs do
+   player da Unity (marco 4).
 2. Implementar as ~1 480 instruções NEON que faltam no lifter, com testes, e
-   escrever o capítulo 4.
-3. Fase 2: `docs/hle_gap.md` (`runtime/gen/imports_all.txt` × handlers).
+   escrever os capítulos 4 (lifter) e 5 (HLE) — o material já está nesta tabela.
+3. Fase 2 formal: `docs/hle_gap.md` a partir de `runtime/gen/imports_all.txt` e
+   da auditoria `WT_STRICT=report` (hoje: 600 e poucos imports sem handler,
+   quase todos nunca alcançados).

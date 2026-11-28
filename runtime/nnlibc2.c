@@ -179,6 +179,18 @@ static void c_fread(Ctx *c) {                           /* (ptr, size, nmemb, st
     size_t got = gfile_read(c, f, (void *)(uintptr_t)A0, (size_t)(size * count));
     RET(got / size);
 }
+/* [stella] fseek / ftell on the read-only stream model above: Unity's player measures a file with fseek(f, 0, SEEK_END)
+ * + ftell (main 0x7100227e48) before reading it. (stream, offset, whence) -> 0, or -1 for a position outside the file. */
+static void c_fseek(Ctx *c) {
+    GFile *f = gfile(A0);
+    int64_t off = (int64_t)A1, base;
+    if (!f) { RET(-1); return; }
+    base = (int)A2 == 0 ? 0 : (int)A2 == 1 ? f->pos : (int)A2 == 2 ? f->size : -1;
+    if (base < 0 || base + off < 0 || base + off > f->size) { RET(-1); return; }
+    f->pos = base + off; f->eof = 0; f->ungot = -1;
+    RET(0);
+}
+static void c_ftell(Ctx *c) { GFile *f = gfile(A0); RET(f ? f->pos - (f->ungot >= 0) : -1); }
 static void c_ferror(Ctx *c) { GFile *f = gfile(A0); RET(f ? f->err : 0); }
 static void c_fflush(Ctx *c) { RET(0); }               /* output streams go to the trace unbuffered (see clib.c fprintf) */
 
@@ -222,6 +234,7 @@ static void c_gmtime_r(Ctx *c) {
 static const ImportDef libc2_imports[] = {
     {"fopen", c_fopen},  {"fclose", c_fclose}, {"fread", c_fread},
       {"ferror", c_ferror}, {"fflush", c_fflush},
+      {"fseek", c_fseek}, {"ftell", c_ftell},      /* [stella] */
       {"gmtime_r", c_gmtime_r},
 };
 
