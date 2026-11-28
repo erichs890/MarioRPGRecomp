@@ -25,7 +25,8 @@ cargo build --release --manifest-path tools/wtbuild/Cargo.toml
 ```
 
 ```powershell
-tools\wtbuild	argetelease\wtbuild.exe setup --dump 0100BC0018138000 --only lift
+tools/wtbuild/target/release/wtbuild.exe setup --dump 0100BC0018138000 --only lift
+elease\wtbuild.exe setup --dump 0100BC0018138000 --only lift
 ```
 
 ## Documentação
