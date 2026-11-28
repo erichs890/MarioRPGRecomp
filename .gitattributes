@@ -1,0 +1,3 @@
+# Nenhuma conversão de fim de linha: os testes "golden" do wtbuild comparam
+# arquivos byte a byte, e testdata/ contém binários de teste.
+* -text
