@@ -120,7 +120,8 @@ Armadilhas encontradas:
 | convert | ok — `targets/exefs/{main,sdk,subsdk0}.elf`; `targets/romfs` por **hard links** |
 | tables | ok — `runtime/gen/` (987 imports; 96 funções do sdk liftadas, 5 530 instruções; `nvn_devinfo.h`, `nvn_sdk_addrs.h`) |
 | lift | ok — 4 s, `build/gen_eh/` (mesmos números da medição abaixo) |
-| compile, link | **não rodados** |
+| compile | ok — **752 arquivos em 8m56s** (8 jobs, i5-13450HX, `-march=x86-64-v3`), 0 falhas; `build/obj` = 267 MB; 42 arquivos com função > 5000 instruções compilada sem otimização (`optnone`, ver `build/obj/_report.txt`) |
+| link | **não rodado** (faltam SDL3, Vulkan, glslang, FFmpeg) |
 
 Atenção: `targets/romfs` são hard links para os arquivos do dump — apagar
 `targets/` é seguro, mas **editar** um arquivo ali altera o dump.
@@ -157,9 +158,9 @@ Nada foi compilado ainda (marco 2 continua aberto).
 
 ## Próximos 3 passos
 
-1. `wtbuild setup --only compile` (750 arquivos, clang -O2): medir tempo e
-   tamanho; depois implementar as ~1 480 instruções NEON que faltam, com testes
-   (`tools/lifter-check` precisa de Unicorn/Linux — avaliar alternativa).
-2. Fase 2: `docs/hle_gap.md` a partir de `runtime/gen/imports_all.txt` × handlers
-   do runtime; call sites por import.
-3. Instalar Vulkan SDK, SDL3 e FFmpeg (dev) para a etapa `link` → marco 2.
+1. Instalar Vulkan SDK, SDL3 e FFmpeg (dev, MinGW) e rodar `link` → marco 2;
+   só então podar do `runtime/` o que é específico de Bayonetta 3.
+2. Implementar as ~1 480 instruções NEON que faltam no lifter, com testes, e
+   escrever o capítulo 4.
+3. Fase 2: `docs/hle_gap.md` (`runtime/gen/imports_all.txt` × handlers) e call
+   sites por import.
