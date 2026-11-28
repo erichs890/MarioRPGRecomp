@@ -106,6 +106,25 @@ Armadilhas encontradas:
   `reference/witch-time/.github/workflows/release.yml` linhas ~535–542.
   No nosso fork isso some, porque `texpack.rs` (BC7 dos `.pkz`) não será importado.
 
+## Fase 4 — importação do Witch-Time (2026-11-28)
+
+- Commit `ea1fbe0`: cópia fiel de `tools/wtbuild/`, `tools/lifter-check/`,
+  `lifter/`, `runtime/`, `LICENSE` (sem `src/switch/`). Ver `UPSTREAM.md`.
+- Commit seguinte: `wtbuild` adaptado (sem pacotes/descriptografia, sem etapas
+  `book`/`text`, hashes da nossa build). `cargo test --release`: 35 ok.
+- **Pipeline real no nosso dump** (`wtbuild setup --dump 0100BC0018138000 --only <etapa>`):
+
+| Etapa | Resultado |
+|---|---|
+| verify | ok — `Super Mario RPG 1.0.1 (main build ID 97f9664cfb272154) (1934 RomFS files)` |
+| convert | ok — `targets/exefs/{main,sdk,subsdk0}.elf`; `targets/romfs` por **hard links** |
+| tables | ok — `runtime/gen/` (987 imports; 96 funções do sdk liftadas, 5 530 instruções; `nvn_devinfo.h`, `nvn_sdk_addrs.h`) |
+| lift | ok — 4 s, `build/gen_eh/` (mesmos números da medição abaixo) |
+| compile, link | **não rodados** |
+
+Atenção: `targets/romfs` são hard links para os arquivos do dump — apagar
+`targets/` é seguro, mas **editar** um arquivo ali altera o dump.
+
 ## Fase 4 — primeira medição (adiantada, 2026-11-28)
 
 `wtbuild` da referência compilado sem alterações e rodado no nosso `main`
@@ -138,10 +157,9 @@ Nada foi compilado ainda (marco 2 continua aberto).
 
 ## Próximos 3 passos
 
-1. Importar lifter + runtime do Witch-Time para o repositório (commit separado,
-   `UPSTREAM.md`), trocar `verify` pelos nossos hashes, e identificar/implementar
-   as ~1 480 instruções NEON que faltam (com testes) — Fase 4.
-2. Fase 2.1/2.2: `analysis/hle_surface.csv` e `docs/hle_gap.md` (o `wtbuild tables`
-   gera `imports_all.txt`; `WT_STRICT=report` lista imports sem handler).
-3. Rodar `compile` numa amostra dos 750 arquivos para medir tempo/tamanho, e
-   decidir sobre Ghidra+JDK / Il2CppDumper para a Fase 3.
+1. `wtbuild setup --only compile` (750 arquivos, clang -O2): medir tempo e
+   tamanho; depois implementar as ~1 480 instruções NEON que faltam, com testes
+   (`tools/lifter-check` precisa de Unicorn/Linux — avaliar alternativa).
+2. Fase 2: `docs/hle_gap.md` a partir de `runtime/gen/imports_all.txt` × handlers
+   do runtime; call sites por import.
+3. Instalar Vulkan SDK, SDL3 e FFmpeg (dev) para a etapa `link` → marco 2.

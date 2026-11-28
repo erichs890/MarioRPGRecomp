@@ -7,6 +7,8 @@
 /0100BC0018138000/
 /dump/
 *.nso
+# exceção: módulos FALSOS de teste do wtbuild (feitos de fontes próprias, sem código de jogo)
+!/tools/wtbuild/testdata/fake_main/*.nso
 *.nca
 *.nsp
 *.xci
@@ -18,6 +20,10 @@
 /cache/
 /analysis/
 /runtime/gen/
+/mods/
+/prebuilt/
+/deps/
+target/
 
 # Repositórios de referência clonados (somente leitura, têm seu próprio git)
 /reference/
@@ -25,7 +31,7 @@
 # Bancos do Ghidra / REA
 *.gpr
 *.rep/
-*.lock
+*.gpr.lock
 *.lock~
 
 # Python / editores / SO

@@ -18,6 +18,16 @@ python tools/stella.py verify
 [`config/target.toml`](config/target.toml) (versão 1.0.1, `main` build ID
 `97f9664cfb2721546954cdeb3b303a4c`). Qualquer outra build é recusada.
 
+Pipeline (importado do Witch-Time; precisa de Rust e clang — ver `docs/STATUS.md`):
+
+```powershell
+cargo build --release --manifest-path tools/wtbuild/Cargo.toml
+```
+
+```powershell
+tools\wtbuild	argetelease\wtbuild.exe setup --dump 0100BC0018138000 --only lift
+```
+
 ## Documentação
 
 - [`docs/STATUS.md`](docs/STATUS.md): onde o projeto está e próximos passos.

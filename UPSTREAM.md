@@ -31,5 +31,39 @@ Linhagem: ssbu-recomp (Denkishi) → B2recomp (K0NL) → Witch-Time (Zexyen) →
 Toda alteração em arquivo copiado é marcada com `[stella]` no código e listada
 aqui, com data.
 
-(nenhuma neste commit — cópia fiel, exceto a ausência de `src/switch/`, sem a
-qual o `wtbuild` ainda não compila; o commit seguinte corrige isso.)
+### 2026-11-28 — o `wtbuild` sem pacotes e sem as partes de Bayonetta 3
+
+Removidos (arquivos inteiros):
+
+| Arquivo | Motivo |
+|---|---|
+| `tools/wtbuild/src/text.rs`, `text_strings.rs`, `testdata/golden/text_banks.txt` | textos do menu de Opções nos `.pkz` de B3 |
+| `tools/wtbuild/src/texpack.rs`, `tex_shim.c`, `build.rs` | pacote BC7 das texturas dos `.pkz` de B3 (levava junto a crate `intel_tex_2`, que só linka com MSVC) |
+| `tools/wtbuild/src/fps_census.rs`, `perf_bench.rs`, `lprof.rs`, `testdata/golden/perf_bench_report.md` | ferramentas de medição específicas de B3 / Linux |
+
+Alterados (marcados `[stella]`):
+
+- `tools/wtbuild/Cargo.toml`: sem `aes`, `intel_tex_2`, `crc32fast`, `cc`; descrição.
+- `tools/wtbuild/src/main.rs`: sem os módulos acima e seus comandos (`text`,
+  `textures`, `pkz`, `dat`, `fps-census`, `lprof`, `perf-bench`, `extract`, `find-keys`).
+- `tools/wtbuild/src/setup.rs`:
+  - `VERSION`, `EXEFS`, `ROMFS_FILES`, `ROMFS_MANIFEST`: hashes de Super Mario RPG
+    1.0.1 (os mesmos de `config/target.toml`);
+  - etapas `book` e `text` removidas (9 etapas em vez de 11), com as funções
+    `step_verify_packages`, `step_convert_packages`, `step_book`, `build_program`,
+    `verify_program1_romfs`, `book_not_built`, `step_text`, as constantes
+    `PROGRAM1_*` e dois testes;
+  - `.nsp`/`.xci` entram na lista de formatos recusados; `--update`/`--keys` são
+    recusados com mensagem;
+  - `convert_lost` olha `romfs/Data/globalgamemanagers` em vez de `root_000.pkz`;
+  - `deps`: bibliotecas do runtime ausentes viram *aviso* quando se roda uma única
+    etapa anterior ao link (`--only verify|convert|tables|lift|compile`).
+
+Ainda **não** removido (fica inerte porque o lifter só aplica quando detecta o
+`main` de B3, `Image::b3`): `lifter/fps.rs`, `HOST_OVERRIDES`, `UI_SIZE_SITES`,
+patches do menu de Opções em `lifter/eh.rs`; e, no `runtime/`, os arquivos
+específicos de B3 (ver `docs/arquitetura-referencia.md`). `lifter/sdklift_roots.txt`
+ainda é o de B3 (funcionou no nosso sdk 14.3.1: 96 funções liftadas).
+
+Verificação: `cargo test --release` → 35 testes ok (os *goldens* do lifter
+continuam byte a byte iguais aos do upstream).

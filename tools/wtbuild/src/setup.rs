@@ -14,10 +14,9 @@
 //!   check    skipped: the lifter against Unicorn is a developer's tool (tools/lifter-check)
 
 use crate::compile::{self, which};
-use crate::switch::{self, DumpSource, TitleSet};
 use crate::target::{self, Target};
 use crate::util::{fmt_secs, py_repr, sha256_file};
-use crate::{lifter, link, nso, pchtxt, tables, text};
+use crate::{lifter, link, nso, pchtxt, tables};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -27,49 +26,32 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
-const STEPS: [&str; 11] = ["deps", "verify", "convert", "mods", "tables", "lift", "compile", "link", "book", "text", "check"];
+// [stella] sem "book" (programa 1 de Bayonetta 3) e sem "text" (textos dos .pkz de Bayonetta 3)
+const STEPS: [&str; 9] = ["deps", "verify", "convert", "mods", "tables", "lift", "compile", "link", "check"];
 /// cheap: deps finds the tools every later step uses, mods notices a changed mods folder
 const ALWAYS: [&str; 2] = ["deps", "mods"];
-const REDO_ON_UPDATE: [&str; 7] = ["tables", "lift", "compile", "link", "book", "text", "check"];
+const REDO_ON_UPDATE: [&str; 5] = ["tables", "lift", "compile", "link", "check"];
 
 // ---- the one version this port handles
-const VERSION: &str = "the build with main build ID b47cc79b88b7091e";
+// [stella] Super Mario RPG (Switch, 2023) 1.0.1 — os mesmos valores de config/target.toml (só hashes e tamanhos).
+const VERSION: &str = "Super Mario RPG 1.0.1 (main build ID 97f9664cfb272154)";
 /// name, size, sha256, NSO build id
 const EXEFS: [(&str, u64, &str, Option<&str>); 5] = [
-    (
-        "main",
-        16894145,
-        "499983f6adabc071488be7fe75f547c079c8c8dac95c3573e78a4277d7641800",
-        Some("b47cc79b88b7091ea514b2b725c50ae01c6f00df"),
-    ),
-    (
-        "sdk",
-        5989236,
-        "2a89fa1c0e677710e89ed29b578162affef530a0c9b8c93cda15d50a57a20d28",
-        Some("357efc198e728cb5d55265aff304f03cfc9cc0e3"),
-    ),
-    (
-        "subsdk0",
-        3385425,
-        "f38d30e8241ee208cbf3090f44613e328af517ad199eb5985619416bb2cbcb55",
-        Some("a8cb97803f7f442a3b6cce1c7cd4ee4a78b7def3"),
-    ),
-    (
-        "rtld",
-        7132,
-        "8e08c8cf2e4d6b39d69643af10ce765d39c06860878224c68f8cafc45a2636aa",
-        Some("567cdd4c5251494c5cd70822e3ccc740c190c2b2"),
-    ),
-    ("main.npdm", 1604, "0a716fe54a6bad240c5ae69310e6daebd0f94eccbd0348c15f3e786fd60089ca", None),
+    ("main", 28430137, "7da4288368b14543473092ed5f30fc9fe47aad0d30ccf87894961f6889c78c6e", Some("97f9664cfb2721546954cdeb3b303a4c00000000")),
+    ("sdk", 6026174, "adc1ae2f67c278b7501312a0a3a410585c2e33db0fa6b6733672904e6e87c960", Some("2587a39ac2547a780ec0e4b77e22afab5c30c3ad")),
+    ("subsdk0", 3385994, "aa9dd7e5a20cba0e850e68967e380be58de8e3de19fdd93c5a60486b4e0901f0", Some("75c83c09e25f9a4e60bd960815722e8663c3cb26")),
+    ("rtld", 7207, "a80d86eb5ae6ddec62c78e06d5ebf45142a7e2f173d0bfd9da224526d1872e47", Some("e485424c432e44a86938aabf35d8277ebd208cb0")),
+    ("main.npdm", 1572, "e4f02b7ad7da41cb495c51d91ec518da301f3b193de2175f135ed4494f173339", None),
 ];
 const REQUIRED: [&str; 4] = ["main", "sdk", "subsdk0", "main.npdm"]; // subsdk0: main imports from it (movie playback)
 const ROMFS_FILES: [(&str, u64, &str); 3] = [
-    ("root_000.pkz", 7323136, "87e7d717d1ced64d155d07e0b5197b2b24c08317b03c89d7ad49671699b2ce88"),
-    ("Text_000.pkz", 2395648, "e9eb6c45bf8ea944578497831e46baa80a6aedea3d2464e2f323b821f8b6c3c9"),
-    ("chapter_000.pkz", 39040, "dac504642db7b44018613a0c8aef968208ab65f7d54bfd54dab77c48aa05209e"),
+    ("Data/Managed/Metadata/global-metadata.dat", 7636360, "adee2f91e08df2f73e7fd85de68673d275d8a7b837c801072695c0238d1ede98"),
+    ("Data/globalgamemanagers", 187304, "965f9e79874c3093692e8d7c3cfb9b2c41f3afd607725ad139070cc00827b04f"),
+    ("Data/ScriptingAssemblies.json", 3623, "54238e7d5d73dffcc57d3eee1e9497ad056ba6a6b0362cb1b4a8f12c70114b29"),
 ];
-const ROMFS_MANIFEST: (usize, u64, &str) = (552, 15047510227, "4926189e02ad8f4a385ac36f21fd62a914926fd70778869bec2f4bd19afab741");
-const UNSUPPORTED_ENCRYPTED: [&str; 3] = [".nca", ".nsz", ".xcz"];
+const ROMFS_MANIFEST: (usize, u64, &str) = (1934, 6820991879, "516687bc4ddc5016dcb7d8d3101124157558aee2618748476bb11f1628551d2f");
+// [stella] .nsp/.xci também: este projeto não extrai nem descriptografa pacotes (regra do projeto; src/switch/ não foi importado)
+const UNSUPPORTED_ENCRYPTED: [&str; 5] = [".nca", ".nsz", ".xcz", ".nsp", ".xci"];
 
 /// the system libraries the link step uses when it builds the runtime: (what, a header the runtime includes, linker flags)
 const SYSTEM_LIBS: [(&str, &str, &str); 5] = [
@@ -108,9 +90,9 @@ const WINDOWS_LIBS: [(&str, &str, &str); 4] = [
     ("FFmpeg", "libavformat/avformat.h", "-lavformat -lavcodec -lswscale -lswresample -lavutil"),
 ];
 
-const USAGE: &str = "usage: wtbuild setup [--dump <folder|.nsp|.xci>] [--update <.nsp|.xci>] [--keys <prod.keys>] [--jobs N] [--only <step> | --from <step>] [--status] [--accept-modified] [--move-dump]
+const USAGE: &str = "usage: wtbuild setup [--dump <folder>] [--jobs N] [--only <step> | --from <step>] [--status] [--accept-modified] [--move-dump]
                      [--mods <folder>] [--llvm <folder>] [--repo <folder>]
-steps: deps verify convert mods tables lift compile link book text check (tools/wtbuild/README.md, \"Steps\", describes them)";
+steps: deps verify convert mods tables lift compile link check (tools/wtbuild/README.md, \"Steps\", describes them)";
 
 struct Fail(String);
 
@@ -244,26 +226,6 @@ struct Ctx {
 impl Ctx {
     fn root(&self) -> &Path {
         Path::new(&self.repo)
-    }
-
-    fn dump_source(&self) -> Result<Option<DumpSource>, Fail> {
-        let Some(dump) = self.dump.as_deref() else {
-            return Ok(None);
-        };
-        let upd = self.update.as_deref().map(Path::new);
-        switch::classify_dump(Path::new(dump), upd).map(Some).map_err(Fail)
-    }
-
-    fn is_package_dump(&self) -> bool {
-        if self.update.is_some() {
-            return true;
-        }
-        let Some(dump) = self.dump.as_deref() else {
-            return false;
-        };
-        let p = Path::new(dump);
-        switch::is_package_file(p)
-            || matches!(switch::classify_dump(p, None), Ok(DumpSource::Packages(_)))
     }
 
     fn save(&self) {
@@ -537,7 +499,12 @@ fn step_deps(cx: &mut Ctx) -> Result<(), Fail> {
                     ));
                 }
             }
-            if !missing.is_empty() {
+            // [stella] the runtime's libraries are only needed by the link step: a run of one earlier step (--only verify,
+            // convert, tables, lift, compile) goes on with a warning, so the lifter can be studied before they are installed
+            let only_early = cx.a.only.as_deref().is_some_and(|s| s != "link" && s != "deps");
+            if !missing.is_empty() && only_early {
+                say(format!("  warning: missing for the link step (not needed by --only {}): {}", cx.a.only.as_deref().unwrap_or(""), missing.join("; ")));
+            } else if !missing.is_empty() {
                 return Err(Fail(if t.windows() {
                     format!(
                         "the development files of these libraries are missing: {}. Name their folders in CPATH and LIBRARY_PATH (README, \"Build (Windows)\")",
@@ -555,11 +522,15 @@ fn step_deps(cx: &mut Ctx) -> Result<(), Fail> {
                     )
                 }));
             }
+            if !missing.is_empty() {
+                // [stella] warned above
+            } else {
             say(if t.windows() {
                 "  SDL3, Vulkan headers, glslang: ok"
             } else {
                 "  SDL3, Vulkan headers, glslang, FFmpeg, OpenGL: ok"
             });
+            }
         }
     }
     cx.clang = clang;
@@ -599,169 +570,10 @@ fn romfs_manifest(root: &Path) -> ((usize, u64, String), HashMap<String, u64>) {
     ((sizes.len(), sizes.values().sum(), crate::util::hex(&h.finalize())), sizes)
 }
 
-fn step_verify_packages(cx: &mut Ctx, dump: &str, pkg_files: &[PathBuf]) -> Result<(), Fail> {
-    let ts = TitleSet::open(pkg_files, cx.keys.as_deref().map(Path::new), Some(cx.root())).map_err(Fail)?;
-    say(format!("  keys: {}", ts.keys_path.display()));
-    let exefs = ts.open_prog0_exefs().map_err(Fail)?;
-    let mut warnings = Vec::new();
-    for (name, _size, digest, bid) in EXEFS {
-        let Some(data) = exefs.read_file(name).map_err(Fail)? else {
-            if REQUIRED.contains(&name) {
-                return Err(Fail(format!(
-                    "exefs/{} is missing from the update NSP/XCI (expected main, sdk, subsdk0, rtld, main.npdm)",
-                    name
-                )));
-            }
-            warnings.push(format!("exefs/{} is missing", name));
-            continue;
-        };
-        let magic: &[u8] = if name == "main.npdm" { b"META" } else { b"NSO0" };
-        if data.get(..4) != Some(magic) {
-            return Err(Fail(format!(
-                "exefs/{} is not a plain {} file (magic {}): check your prod.keys and NSP/XCI files",
-                name,
-                if name == "main.npdm" { "NPDM" } else { "NSO" },
-                crate::py::repr_bytes(&data[..data.len().min(4)])
-            )));
-        }
-        let sha = crate::util::hex(&Sha256::digest(&data));
-        if sha == digest {
-            continue;
-        }
-        let got = if data.len() >= 0x54 && &data[..4] == b"NSO0" {
-            Some(crate::util::hex(&data[0x40..0x54]))
-        } else {
-            None
-        };
-        if bid.is_some() && got.as_deref() == bid {
-            say(format!(
-                "  exefs/{}: same build ID, different file (recompressed?); segment hashes are checked in convert",
-                name
-            ));
-        } else if name == "main" || name == "sdk" {
-            return Err(Fail(format!(
-                "exefs/{} is a different version (another update or region), or a modified file (build ID {}). This port handles only {} (main build ID {}).",
-                name,
-                got.unwrap_or_else(|| "None".into()),
-                VERSION,
-                EXEFS[0].3.unwrap()
-            )));
-        } else {
-            warnings.push(format!("exefs/{} differs from the expected version (modified or other version)", name));
-        }
-    }
-
-    let romfs = ts.open_prog0_romfs().map_err(Fail)?;
-    let ((count, total, digest), sizes) = romfs.manifest();
-    if digest != ROMFS_MANIFEST.2 {
-        let missing: Vec<&str> = ROMFS_FILES.iter().map(|(p, _, _)| *p).filter(|p| !sizes.contains_key(*p)).collect();
-        let msg = format!("romfs: {} files / {} bytes, expected {} / {}", count, total, ROMFS_MANIFEST.0, ROMFS_MANIFEST.1);
-        if !missing.is_empty() {
-            return Err(Fail(format!(
-                "{}: {} not found in RomFS (wrong game or not {})",
-                msg,
-                missing.join(", "),
-                VERSION
-            )));
-        }
-        if count < ROMFS_MANIFEST.0 {
-            return Err(Fail(format!("{}: files are missing (incomplete package, or not {})", msg, VERSION)));
-        }
-        warnings.push(format!("{}: the file list differs (other version, or modded)", msg));
-    }
-    for (rel, size, want) in ROMFS_FILES {
-        let ok = match romfs.find(rel) {
-            Some(f) if f.size == size => romfs.sha256_file(f).map_err(Fail)? == want,
-            _ => false,
-        };
-        if !ok {
-            warnings.push(format!("romfs/{} differs (corrupt, wrong prod.keys, other version, or modded)", rel));
-        }
-    }
-
-    // Verify Program 1 (The Old Picture Book / Bayonetta Origins prologue) so it is guaranteed included
-    let mut has_prog1_ok = false;
-    if ts.has_prog1() {
-        let p1_exefs = ts.open_prog1_exefs().map_err(Fail)?.unwrap();
-        let p1_romfs = ts.open_prog1_romfs().map_err(Fail)?.unwrap();
-        let mut p1_bad = false;
-        for (name, size, want) in PROGRAM1_EXEFS {
-            match p1_exefs.read_file(name).map_err(Fail)? {
-                Some(bytes) if bytes.len() as u64 == size && crate::util::hex(&Sha256::digest(&bytes)) == want => {}
-                _ => {
-                    warnings.push(format!("program1/exefs/{} differs from the expected version", name));
-                    p1_bad = true;
-                }
-            }
-        }
-        if p1_romfs.find("root_000.pkz").is_none() {
-            warnings.push("program1/romfs/root_000.pkz is missing".into());
-            p1_bad = true;
-        } else {
-            let ((p1_count, p1_total, p1_digest), _) = p1_romfs.manifest();
-            if p1_digest != PROGRAM1_ROMFS_MANIFEST.2 {
-                warnings.push(format!(
-                    "program1/romfs: {} files / {} bytes, expected {} / {}",
-                    p1_count, p1_total, PROGRAM1_ROMFS_MANIFEST.0, PROGRAM1_ROMFS_MANIFEST.1
-                ));
-                p1_bad = true;
-            }
-            for (rel, size, want) in PROGRAM1_ROMFS_FILES {
-                let ok = match p1_romfs.find(rel) {
-                    Some(f) if f.size == size => p1_romfs.sha256_file(f).map_err(Fail)? == want,
-                    _ => false,
-                };
-                if !ok {
-                    warnings.push(format!("program1/romfs/{} differs from the expected version", rel));
-                    p1_bad = true;
-                }
-            }
-        }
-        if !p1_bad {
-            has_prog1_ok = true;
-            say(format!(
-                "  program 1 (The Old Picture Book prologue): ok ({} RomFS files)",
-                p1_romfs.files.len()
-            ));
-        }
-    } else {
-        warnings.push(
-            "Program 1 (The Old Picture Book prologue) was not found in the NSP/XCI files; Update 1.2.0 should include it".into(),
-        );
-    }
-
-    for w in &warnings {
-        say(format!("  warning: {}", w));
-    }
-    if !warnings.is_empty() && !cx.a.accept_modified {
-        return Err(Fail(format!(
-            "the NSP/XCI package differs from the supported version, {} (above). Fix it, or run again with --accept-modified to continue at your own risk (mods are not blocked, but are unsupported).",
-            VERSION
-        )));
-    }
-    cx.state.insert("dump".into(), json!(dump));
-    if let Some(upd) = &cx.update {
-        cx.state.insert("update".into(), json!(upd));
-    } else {
-        cx.state.remove("update");
-    }
-    cx.state.insert("keys".into(), json!(ts.keys_path.to_string_lossy()));
-    say(format!(
-        "  exefs{} and romfs match the supported version: {} ({} RomFS files)",
-        if has_prog1_ok { ", program 1," } else { "" },
-        VERSION,
-        count
-    ));
-    Ok(())
-}
-
 fn step_verify(cx: &mut Ctx) -> Result<(), Fail> {
     let Some(dump) = cx.dump.clone() else {
-        return Err(Fail("--dump <folder|.nsp|.xci> is required".into()));
+        return Err(Fail("--dump <folder> is required".into()));
     };
-    if let Some(DumpSource::Packages(pkg_files)) = cx.dump_source()? {
-        return step_verify_packages(cx, &dump, &pkg_files);
-    }
     // unsupported encrypted packages anywhere outside romfs/
     fn scan(d: &Path) -> Result<(), Fail> {
         let Ok(rd) = fs::read_dir(d) else { return Ok(()) };
@@ -779,7 +591,7 @@ fn step_verify(cx: &mut Ctx) -> Result<(), Fail> {
         }
         if let Some(b) = bad {
             return Err(Fail(format!(
-                "{}: unsupported package format ({}). Give a .nsp/.xci file (with prod.keys), or extracted ExeFS and RomFS folders (README, \"What you extract from your own console\").",
+                "{}: unsupported package format ({}). [stella] This project does not extract or decrypt packages: give already-extracted exefs/ and romfs/ folders.",
                 d.display(),
                 crate::py::repr_str(&b)
             )));
@@ -851,7 +663,7 @@ fn step_verify(cx: &mut Ctx) -> Result<(), Fail> {
         if !missing.is_empty() {
             // issue 226: named, as a folder with more files than expected was told only "files are missing"
             return Err(Fail(format!(
-                "{}: {} not found directly in romfs/ (the folder must hold this game's .pkz archives as extracted: not another game's RomFS, not unpacked; or not {})",
+                "{}: {} not found directly in romfs/ (the folder must hold this game's RomFS as extracted, with Data/ directly inside; or not {})",
                 msg,
                 missing.join(", "),
                 VERSION
@@ -981,7 +793,7 @@ fn place_folder(dst: &Path, src: &Path, mv: bool) -> Result<String, Fail> {
 /// what a finished convert left in targets/ is not all there (deleted by hand, issue 142): the step has to run again
 fn convert_lost(targets: &Path) -> bool {
     let exefs = targets.join("exefs");
-    ["main", "main.elf", "sdk.elf", "subsdk0.elf"].iter().any(|f| !exefs.join(f).is_file()) || !targets.join("romfs").join("root_000.pkz").is_file()
+    ["main", "main.elf", "sdk.elf", "subsdk0.elf"].iter().any(|f| !exefs.join(f).is_file()) || !targets.join("romfs").join("Data").join("globalgamemanagers").is_file() // [stella] era root_000.pkz
 }
 
 fn remove_empty_dirs(d: &Path) {
@@ -1008,71 +820,10 @@ fn convert_nso(src: &Path, dst: &Path) -> Result<Vec<u8>, String> {
     Ok(c.elf)
 }
 
-fn step_convert_packages(cx: &mut Ctx, pkg_files: &[PathBuf]) -> Result<(), Fail> {
-    let ts = TitleSet::open(pkg_files, cx.keys.as_deref().map(Path::new), Some(cx.root())).map_err(Fail)?;
-    let out = cx.targets.join("exefs");
-    let n_exe = ts.extract_prog0_exefs(&out).map_err(Fail)?;
-    say(format!("  extracted {} ExeFS files -> targets/exefs", n_exe));
-    for name in ["main", "sdk", "subsdk0"] {
-        convert_nso(&out.join(name), &out.join(format!("{}.elf", name))).map_err(|e| {
-            Fail(format!(
-                "{}: NSO segment hash mismatch or conversion error: corrupt or modified file\n{}",
-                name, e
-            ))
-        })?;
-        say(format!("  {} -> targets/exefs/{}.elf, segment hashes ok", name, name));
-    }
-    let romfs_dst = cx.targets.join("romfs");
-    if fs::symlink_metadata(&romfs_dst).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
-        target::remove_dir_link(&romfs_dst).map_err(|e| Fail(e.to_string()))?;
-    }
-    say("  extracting RomFS from NSP/XCI into targets/romfs (resumes if interrupted)...");
-    let mut last_report = Instant::now();
-    let (total_f, extracted_f) = ts
-        .extract_prog0_romfs(&romfs_dst, &mut |done_f, tot_f, done_b, tot_b| {
-            if done_f == tot_f || last_report.elapsed().as_millis() >= 750 {
-                say(format!(
-                    "  extracting romfs: [{}/{}] {:.2} / {:.2} GB",
-                    done_f,
-                    tot_f,
-                    done_b as f64 / (1u64 << 30) as f64,
-                    tot_b as f64 / (1u64 << 30) as f64
-                ));
-                last_report = Instant::now();
-            }
-        })
-        .map_err(Fail)?;
-    say(format!(
-        "  targets/romfs: {} files ({} extracted from NSP/XCI)",
-        total_f, extracted_f
-    ));
-    if ts.has_prog1() {
-        let targets1 = crate::layout::folders(cx.root(), 1).0;
-        let p1_romfs = targets1.join("romfs");
-        if fs::symlink_metadata(&p1_romfs).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
-            target::remove_dir_link(&p1_romfs).map_err(|e| Fail(e.to_string()))?;
-        }
-        let (p1_exe, p1_tot, p1_ext) = ts.extract_prog1(&targets1, &mut |_, _, _, _| {}).map_err(Fail)?;
-        say(format!(
-            "  targets/program1: {} ExeFS files, {} RomFS files ({} extracted) [The Old Picture Book prologue]",
-            p1_exe, p1_tot, p1_ext
-        ));
-    }
-    if cx.targets.join("sysdata").join("fonts").is_dir() {
-        say("  targets/sysdata/fonts: in place");
-    } else {
-        say("  no sysdata/fonts in the dump: a font of this PC will stand in for the console's system fonts (BUILDING.md)");
-    }
-    Ok(())
-}
-
 fn step_convert(cx: &mut Ctx) -> Result<(), Fail> {
     let Some(dump) = cx.dump.clone() else {
-        return Err(Fail("the dump folder is not known: run with --dump <folder|.nsp|.xci>".into()));
+        return Err(Fail("the dump folder is not known: run with --dump <folder>".into()));
     };
-    if let Some(DumpSource::Packages(pkg_files)) = cx.dump_source()? {
-        return step_convert_packages(cx, &pkg_files);
-    }
     let out = cx.targets.join("exefs");
     let d = exefs_source(Path::new(&dump), &cx.targets);
     fs::create_dir_all(&out).map_err(|e| Fail(e.to_string()))?;
@@ -1293,277 +1044,6 @@ fn step_link(cx: &mut Ctx) -> Result<(), Fail> {
     Ok(())
 }
 
-/// [witchtime] program 1 of the application (issue 115): the Old Picture Book's story (the Bayonetta Origins prologue),
-/// which Bayonetta 3 starts with nn::oe::ExecuteProgram. From the dump's program1/ folder (exefs/ main, sdk, main.npdm and
-/// romfs/, extracted from the update as the game's own), when it has one: convert, tables, lift, compile and link on its
-/// own folders (layout.rs), into targets/program1 and build/program1. Without it the book cannot open; the rest plays.
-const PROGRAM1_EXEFS: [(&str, u64, &str); 3] = [
-    ("main", 12840018, "d6e43604b86503373c108e40800af680c8f4133d6d42af869f462a39dd7f3cdf"),
-    ("sdk", 5989236, "2a89fa1c0e677710e89ed29b578162affef530a0c9b8c93cda15d50a57a20d28"),
-    ("main.npdm", 1604, "060e9cc8c9541b245240ce76c44401a6984cc6f070e96d1d9ed428d553f05153"),
-];
-const PROGRAM1_ROMFS_FILES: [(&str, u64, &str); 3] = [
-    ("root_000.pkz", 1204608, "95de97468b0bd72174231595498a355f474f2eb51e3639a5dd934d2566d9f133"),
-    ("Text_000.pkz", 23424, "0396c38c19d3a63f7855c623db90f9e0f5ea184f9a06f40adc3a436f361b8668"),
-    ("shader_000.pkz", 6442176, "d3c116655e1471cf3f43abaca8267839cee930574a49b18d661ebb869f173abb"),
-];
-const PROGRAM1_ROMFS_MANIFEST: (usize, u64, &str) = (
-    36,
-    378295576,
-    "f01944f856c742d0a88403f12bdd3fb1874a2a10046d99ed8e929627c5ba4716",
-);
-const PROGRAM1_ROMFS_NAMES: [&str; 36] = [
-    "Text_000.pkz",
-    "ba_000.pkz",
-    "bg_000.pkz",
-    "bh_000.pkz",
-    "core_000.pkz",
-    "effect_000.pkz",
-    "em_000.pkz",
-    "es_000.pkz",
-    "et_000.pkz",
-    "event_000.pkz",
-    "filter_000.pkz",
-    "font_000.pkz",
-    "it_000.pkz",
-    "miscTex_000.pkz",
-    "movie/event/ev9000.bk2",
-    "ph1_000.pkz",
-    "ph2_000.pkz",
-    "ph3_000.pkz",
-    "ph4_000.pkz",
-    "ph6_000.pkz",
-    "ph9_000.pkz",
-    "pha_000.pkz",
-    "phf_000.pkz",
-    "pl_000.pkz",
-    "root_000.pkz",
-    "shader_000.pkz",
-    "sound_000.pkz",
-    "st1_000.pkz",
-    "st2_000.pkz",
-    "st3_000.pkz",
-    "st4_000.pkz",
-    "st5_000.pkz",
-    "st9_000.pkz",
-    "sta_000.pkz",
-    "ui_000.pkz",
-    "wp_000.pkz",
-];
-
-/// Validate a Program 1 (The Old Picture Book) RomFS directory: catches mixed Bayonetta 3 archives (issue 261:
-/// extra `.pkz` files such as `ba_002.pkz` shadow Program 1's own entries and break the prologue with a lilac screen),
-/// wrong-program RomFS folders, and missing archives.
-fn verify_program1_romfs(romfs: &Path, accept_modified: bool) -> Result<(), Fail> {
-    let root_pkz = romfs.join("root_000.pkz");
-    if !root_pkz.is_file() {
-        return Err(Fail(format!(
-            "{}: root_000.pkz is missing: the picture book's program needs its own RomFS",
-            romfs.display()
-        )));
-    }
-    if sha256_file(&root_pkz).ok().as_deref() == Some(ROMFS_FILES[0].2) {
-        return Err(Fail(format!(
-            "{}/root_000.pkz is Bayonetta 3's archive, not Program 1's (The Old Picture Book): extract Program 1's own RomFS into an empty folder",
-            romfs.display()
-        )));
-    }
-    let ((count, total, digest), sizes) = romfs_manifest(romfs);
-    let known: HashSet<String> = PROGRAM1_ROMFS_NAMES.iter().map(|n| n.to_ascii_lowercase()).collect();
-    let have: HashSet<String> = sizes.keys().map(|n| n.to_ascii_lowercase()).collect();
-    let mut missing: Vec<&str> = PROGRAM1_ROMFS_NAMES
-        .iter()
-        .copied()
-        .filter(|n| !have.contains(&n.to_ascii_lowercase()))
-        .collect();
-    missing.sort();
-    if !missing.is_empty() {
-        let sample = missing.iter().take(5).copied().collect::<Vec<_>>().join(", ");
-        let more = if missing.len() > 5 { format!(" (+{} more)", missing.len() - 5) } else { String::new() };
-        return Err(Fail(format!(
-            "{}: missing {} Program 1 RomFS file(s): {}{} (incomplete extraction, or wrong RomFS)",
-            romfs.display(),
-            missing.len(),
-            sample,
-            more
-        )));
-    }
-    let mut extra_pkz: Vec<String> = sizes
-        .keys()
-        .filter(|n| n.to_ascii_lowercase().ends_with(".pkz") && !known.contains(&n.to_ascii_lowercase()))
-        .cloned()
-        .collect();
-    extra_pkz.sort();
-    let mut warnings = Vec::new();
-    if !extra_pkz.is_empty() {
-        let sample = extra_pkz.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
-        let more = if extra_pkz.len() > 5 { format!(" (+{} more)", extra_pkz.len() - 5) } else { String::new() };
-        warnings.push(format!(
-            "{}: {} extra .pkz archive(s) that do not belong to Program 1: {}{} (Bayonetta 3 archives mixed into Program 1's RomFS override its assets and break The Old Picture Book — delete the extra archives or delete {} and rebuild from a clean program1 dump)",
-            romfs.display(),
-            extra_pkz.len(),
-            sample,
-            more,
-            romfs.display()
-        ));
-    }
-    for (rel, size, want) in PROGRAM1_ROMFS_FILES {
-        let p = romfs.join(rel);
-        if fs::metadata(&p).map(|m| m.len()).ok() != Some(size) || sha256_file(&p).ok().as_deref() != Some(want) {
-            warnings.push(format!("{}/{} differs from Program 1's expected archive (corrupt, wrong program, or modded)", romfs.display(), rel));
-        }
-    }
-    if warnings.is_empty() && digest != PROGRAM1_ROMFS_MANIFEST.2 {
-        warnings.push(format!(
-            "{}: {} files / {} bytes, expected {} / {} (file list or sizes differ from Program 1)",
-            romfs.display(),
-            count,
-            total,
-            PROGRAM1_ROMFS_MANIFEST.0,
-            PROGRAM1_ROMFS_MANIFEST.1
-        ));
-    }
-    for w in &warnings {
-        say(format!("  warning: {}", w));
-    }
-    if !warnings.is_empty() && !accept_modified {
-        return Err(Fail(format!(
-            "program1/romfs differs from the expected Program 1 RomFS (above). Fix it, or run again with --accept-modified to continue at your own risk."
-        )));
-    }
-    Ok(())
-}
-
-fn step_book(cx: &mut Ctx) -> Result<(), Fail> {
-    let repo = cx.root().to_path_buf();
-    let (targets1, build1, _) = crate::layout::folders(&repo, 1);
-    let built = link_outputs(Target::host()).iter().all(|f| build1.join(f).is_file());
-    let src = if cx.is_package_dump() {
-        if targets1.join("exefs").join("main").is_file() && targets1.join("romfs").join("root_000.pkz").is_file() {
-            targets1.clone()
-        } else if let Ok(Some(DumpSource::Packages(pkg_files))) = cx.dump_source() {
-            let ts = TitleSet::open(&pkg_files, cx.keys.as_deref().map(Path::new), Some(cx.root())).map_err(Fail)?;
-            if ts.has_prog1() {
-                let p1_romfs = targets1.join("romfs");
-                if fs::symlink_metadata(&p1_romfs).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
-                    target::remove_dir_link(&p1_romfs).map_err(|e| Fail(e.to_string()))?;
-                }
-                let (p1_exe, p1_tot, p1_ext) = ts.extract_prog1(&targets1, &mut |_, _, _, _| {}).map_err(Fail)?;
-                say(format!(
-                    "  targets/program1: {} ExeFS files, {} RomFS files ({} extracted) [The Old Picture Book prologue]",
-                    p1_exe, p1_tot, p1_ext
-                ));
-                targets1.clone()
-            } else {
-                say("  skipped: no Program 1 found in the NSP/XCI files, so the Old Picture Book cannot open (README, \"The picture book\")");
-                return Ok(());
-            }
-        } else {
-            say("  skipped: the NSP/XCI package is not accessible and targets/program1 is missing");
-            return Ok(());
-        }
-    } else {
-        // the dump's program1/; when the dump folder itself is gone (moved, deleted, its drive unplugged), the copy a
-        // finished book step left in targets/program1: an update redoes this step, and no other step it redoes needs the
-        // dump. A dump without program1/ skips it, so taking the folder out gets past a book that fails
-        let dump = cx.dump.as_deref().map(Path::new).filter(|d| d.is_dir());
-        match dump {
-            Some(d) if d.join("program1").join("exefs").join("main").is_file() => d.join("program1"),
-            None if built && targets1.join("exefs").join("main").is_file() => targets1.clone(),
-            _ => {
-                say("  skipped: the dump has no program1 folder, so the Old Picture Book cannot open (README, \"The picture book\")");
-                return Ok(());
-            }
-        }
-    };
-    for (name, size, sha) in PROGRAM1_EXEFS {
-        let f = src.join("exefs").join(name);
-        let have = (fs::metadata(&f).map(|m| m.len()).unwrap_or(0), sha256_file(&f).unwrap_or_default());
-        if have != (size, sha.to_string()) {
-            return Err(Fail(format!(
-                "program1/exefs/{}: not the picture book's program of this version (size {}, SHA-256 {}); expected {} bytes, {}",
-                name, have.0, have.1, size, sha
-            )));
-        }
-    }
-    // "Move the game data here" moved the romfs into targets/program1 the first time
-    if !src.join("romfs").join("root_000.pkz").is_file() && !targets1.join("romfs").join("root_000.pkz").is_file() {
-        return Err(Fail("program1/romfs/root_000.pkz is missing: the picture book's program needs its romfs too".into()));
-    }
-    crate::layout::set_program(1);
-    let r = build_program(cx, &repo, &src);
-    crate::layout::set_program(0);
-    r
-}
-
-/// the dump (or extracted targets/program1) has the picture book's program, and build1 (build/program1) has no finished link of it
-fn book_not_built(dump: Option<&str>, targets1: &Path, build1: &Path) -> bool {
-    let has_p1 = dump.map_or(false, |d| Path::new(d).join("program1").join("exefs").join("main").is_file())
-        || targets1.join("exefs").join("main").is_file();
-    has_p1 && link_outputs(Target::host()).iter().any(|f| !build1.join(f).is_file())
-}
-
-fn build_program(cx: &mut Ctx, repo: &Path, src: &Path) -> Result<(), Fail> {
-    let (targets, build) = (crate::layout::targets(repo), crate::layout::build(repo));
-    let exefs = targets.join("exefs");
-    fs::create_dir_all(&exefs).map_err(|e| Fail(e.to_string()))?;
-    if src != targets {
-        // validate the source RomFS before copying so a wrong or mixed dump fails fast without copying 15 GB
-        if src.join("romfs").is_dir() {
-            verify_program1_romfs(&src.join("romfs"), cx.a.accept_modified)?;
-        }
-        // never with src == targets: place_folder's move would delete the files it keeps
-        for (name, _, _) in PROGRAM1_EXEFS {
-            copy2(&src.join("exefs").join(name), &exefs.join(name)).map_err(|e| Fail(format!("program1/exefs/{}: {}", name, e)))?;
-        }
-        say(format!("  targets/program1/romfs: {}", place_folder(&targets.join("romfs"), &src.join("romfs"), cx.a.move_dump)?));
-    } else if cx.is_package_dump() {
-        say("  targets/program1: extracted from NSP/XCI");
-    } else {
-        say("  targets/program1: from the last build (the dump folder is gone)");
-    }
-    verify_program1_romfs(&targets.join("romfs"), cx.a.accept_modified)?;
-    for name in ["main", "sdk"] {
-        convert_nso(&exefs.join(name), &exefs.join(format!("{}.elf", name))).map_err(|e| Fail(format!("program1 {}: {}", name, e)))?;
-    }
-    cx.logged("book-tables", |log| tables::run(repo, log))?;
-    let (elf, gen_eh) = (exefs.join("main.elf"), build.join("gen_eh"));
-    cx.logged("book-lift", |log| {
-        let img = fs::read(&elf).map_err(|e| format!("{}: {}", elf.display(), e))?;
-        lifter::eh::lift_main(&lifter::Image::main(img), &gen_eh, log).map(|_| ())
-    })?;
-    let (r, clang, jobs) = (cx.repo.clone(), cx.clang.clone(), cx.jobs);
-    let out = cx.logged("book-compile", |log| compile::run_step(&r, &clang, Target::host(), jobs, &child_env, log))?;
-    say(format!("  {}", out.lines().find(|l| l.starts_with("compiled ")).unwrap_or("compiled")));
-    cx.logged("book-link", |log| link::run_step(repo, &clang, Target::host(), &child_env, log))?;
-    for f in link_outputs(Target::host()) {
-        if !build.join(f).is_file() {
-            return Err(Fail(format!("build/program1/{} is missing after the link (see {})", f, cx.logs.join("book-link.log").display())));
-        }
-    }
-    // the release ships SDL3 in build/ only, and a Windows program finds its DLLs beside it
-    for f in ["SDL3.dll", "libSDL3.so.0"] {
-        let from = cx.build.join(f);
-        if from.is_file() {
-            // a running picture book has it loaded (#127)
-            crate::link::make_way(&build.join(f))
-                .and_then(|_| copy2(&from, &build.join(f)))
-                .map_err(|e| Fail(format!("build/program1/{}: {}", f, e)))?;
-        }
-    }
-    say("  build/program1: the picture book's program is built");
-    Ok(())
-}
-
-fn step_text(cx: &mut Ctx) -> Result<(), Fail> {
-    let root = cx.root().to_path_buf();
-    let romfs = cx.targets.join("romfs");
-    let mods = root.join("mods");
-    let out = cx.logged("text", |log| text::run(&root, &romfs, None, &mods, &child_env, log))?;
-    say(format!("  {}", out.trim().lines().last().unwrap_or("")));
-    Ok(())
-}
-
 fn step_check(_cx: &mut Ctx) -> Result<(), Fail> {
     say("  skipped (a developer's check of the lifter against Unicorn: cargo run --release --manifest-path tools/lifter-check/Cargo.toml)");
     Ok(())
@@ -1657,6 +1137,11 @@ pub fn main(args: &[String]) -> i32 {
             .filter(|s| !s.is_empty())
             .map(String::from),
     };
+    // [stella] --update / --keys served the NSP/XCI path (src/switch/, not imported: no decryption in this project)
+    if update.is_some() || keys.is_some() {
+        eprintln!("wtbuild: --update and --keys are not supported: give an extracted dump folder (exefs/ + romfs/) with --dump");
+        return 2;
+    }
     let jobs = a.jobs.filter(|j| *j > 0).unwrap_or_else(crate::util::default_jobs);
     let mut cx = Ctx {
         repo: repo.clone(),
@@ -1728,11 +1213,6 @@ pub fn main(args: &[String]) -> i32 {
             done.remove(*s);
         }
     }
-    // a book step that found no program1 folder is done, so one put in the dump (or extracted from NSP/XCI) is built at the next run
-    let (targets1, build1, _) = crate::layout::folders(Path::new(&repo), 1);
-    if cx.done().contains_key("book") && book_not_built(cx.dump.as_deref(), &targets1, &build1) {
-        cx.done().remove("book");
-    }
     let t_all = Instant::now();
     let n = STEPS.len();
     for (i, s) in STEPS.iter().enumerate() {
@@ -1751,8 +1231,6 @@ pub fn main(args: &[String]) -> i32 {
             "lift" => step_lift,
             "compile" => step_compile,
             "link" => step_link,
-            "book" => step_book,
-            "text" => step_text,
             _ => step_check,
         };
         // a bug (or a file of a shape nobody expected) ends the step with a message, not without its FAILED line
@@ -1853,43 +1331,14 @@ mod tests {
         for f in ["main", "main.elf", "sdk.elf", "subsdk0.elf"] {
             fs::write(exefs.join(f), b"x").unwrap();
         }
-        fs::write(romfs.join("root_000.pkz"), b"x").unwrap();
+        fs::create_dir_all(romfs.join("Data")).unwrap();
+        fs::write(romfs.join("Data").join("globalgamemanagers"), b"x").unwrap(); // [stella]
         assert!(!convert_lost(&t));
         fs::remove_file(exefs.join("main.elf")).unwrap();
         assert!(convert_lost(&t));
         fs::write(exefs.join("main.elf"), b"x").unwrap();
         fs::remove_dir_all(&romfs).unwrap();
         assert!(convert_lost(&t));
-        fs::remove_dir_all(&t).unwrap();
-    }
-
-    #[test]
-    fn book_added_after_a_build() {
-        let t = std::env::temp_dir().join(format!("wtbuild_book_{}", std::process::id()));
-        let (dump, targets1, build1) = (
-            t.join("dump"),
-            t.join("targets").join("program1"),
-            t.join("build").join("program1"),
-        );
-        fs::create_dir_all(&build1).unwrap();
-        let d = dump.to_str();
-        assert!(!book_not_built(None, &targets1, &build1)); // no dump known: nothing to build
-        assert!(!book_not_built(d, &targets1, &build1)); // a dump without program1
-        fs::create_dir_all(dump.join("program1").join("exefs")).unwrap();
-        fs::write(dump.join("program1").join("exefs").join("main"), b"m").unwrap();
-        assert!(book_not_built(d, &targets1, &build1)); // put in the dump after the build
-        for f in link_outputs(Target::host()) {
-            fs::write(build1.join(f), b"x").unwrap();
-        }
-        assert!(!book_not_built(d, &targets1, &build1)); // built
-        // Also detected when extracted into targets/program1 from an NSP/XCI
-        fs::remove_dir_all(&build1).unwrap();
-        fs::create_dir_all(&build1).unwrap();
-        fs::remove_dir_all(dump.join("program1")).unwrap();
-        assert!(!book_not_built(d, &targets1, &build1));
-        fs::create_dir_all(targets1.join("exefs")).unwrap();
-        fs::write(targets1.join("exefs").join("main"), b"m").unwrap();
-        assert!(book_not_built(d, &targets1, &build1));
         fs::remove_dir_all(&t).unwrap();
     }
 
@@ -1942,29 +1391,4 @@ mod tests {
         fs::remove_dir_all(&t).unwrap();
     }
 
-    #[test]
-    fn verify_program1_romfs_catches_missing_and_extra_pkz() {
-        let t = std::env::temp_dir().join(format!("wtbuild_p1_romfs_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&t);
-        fs::create_dir_all(t.join("movie").join("event")).unwrap();
-        // Missing root_000.pkz
-        assert!(verify_program1_romfs(&t, false).is_err());
-
-        // Populate all 36 expected Program 1 names (dummy bytes -> fails hash check unless accept_modified,
-        // and adding ba_002.pkz triggers the extra-.pkz check)
-        for name in PROGRAM1_ROMFS_NAMES {
-            let p = t.join(name);
-            fs::create_dir_all(p.parent().unwrap()).unwrap();
-            fs::write(&p, b"dummy").unwrap();
-        }
-        // Extra Bayonetta 3 archive ba_002.pkz is caught (unless --accept-modified)
-        fs::write(t.join("ba_002.pkz"), b"b3").unwrap();
-        assert!(verify_program1_romfs(&t, false).is_err());
-        assert!(verify_program1_romfs(&t, true).is_ok());
-
-        // Removing a required file still fails even with --accept-modified
-        fs::remove_file(t.join("ba_000.pkz")).unwrap();
-        assert!(verify_program1_romfs(&t, true).is_err());
-        fs::remove_dir_all(&t).unwrap();
-    }
 }
