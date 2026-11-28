@@ -42,3 +42,10 @@ __pycache__/
 .idea/
 Thumbs.db
 .DS_Store
+
+# Binários e configurações gerados localmente
+/desinstalar-stella.exe
+/config/graphics.ini
+/config/graphics.ini.bak
+/config/controllers.ini
+/config/mods.ini

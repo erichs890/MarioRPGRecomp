@@ -42,3 +42,20 @@ const unsigned long long wt_sdka_vt_nvgpu_device = SDKA_vt_nvgpu_device;
 
 const int wt_nvn_devinfo_count = NVN_DEVINFO_SDK_COUNT;
 const int *const wt_nvn_devinfo_sdk = nvn_devinfo_sdk;
+
+/* [stella] ldexp for game.dll on Windows. game.dll is linked with -nostdlib against mingw-w64's libucrtbase.a only
+ * (tools/wtbuild/src/link.rs). In the mingw-w64 of llvm-mingw 20261117 that import library no longer exports ldexp
+ * (it moved to libmingwex.a; frexp, pow, fma are still there), and the lifted code calls it from rt_ext.h's fixed-point
+ * conversions when the number of fraction bits is not a constant. An archive member is only taken for a symbol that is
+ * still undefined, so a toolchain whose libucrtbase.a has ldexp is not disturbed by this definition.
+ * x * 2^e: the power of two is built from its bit pattern; |e| > 1000 is done in exact steps first. (A result in the
+ * subnormal range reached in two steps can be rounded twice; the conversions that call this never get there.) */
+#ifdef _WIN32
+double ldexp(double x, int e) {
+    union { unsigned long long u; double d; } s;
+    while (e > 1000) { x *= 0x1p1000; e -= 1000; }
+    while (e < -1000) { x *= 0x1p-1000; e += 1000; }
+    s.u = (unsigned long long)(0x3ff + e) << 52;
+    return x * s.d;
+}
+#endif

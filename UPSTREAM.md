@@ -67,3 +67,11 @@ ainda é o de B3 (funcionou no nosso sdk 14.3.1: 96 funções liftadas).
 
 Verificação: `cargo test --release` → 35 testes ok (os *goldens* do lifter
 continuam byte a byte iguais aos do upstream).
+
+### 2026-11-28 — `ldexp` para o `game.dll`
+
+- `runtime/wt_tables.c`: definição de `ldexp` sob `#ifdef _WIN32`. O `game.dll`
+  é linkado com `-nostdlib` só contra a `libucrtbase.a` do mingw-w64; na versão
+  do llvm-mingw 20261117 essa biblioteca não exporta mais `ldexp` (foi para a
+  `libmingwex.a`), e o código liftado a chama (conversões de ponto fixo de
+  `rt_ext.h` com nº de bits variável). Sem isso: `undefined symbol: ldexp`.

@@ -12,3 +12,17 @@ for d in \
 done
 export PATH
 unset _P d
+
+# Bibliotecas de desenvolvimento do runtime (SDL3, FFmpeg, Vulkan-Headers, glslang),
+# baixadas/compiladas em ~/.stella-deps (caminho SEM espaços, de propósito).
+# No Windows o clang separa CPATH/LIBRARY_PATH com ';'.
+_D="C:/Users/$(basename "$USERPROFILE")/.stella-deps"
+if [ -d "$_D" ]; then
+    _SDL="$(ls -d "$_D"/sdl3-x/SDL3-*/x86_64-w64-mingw32 2>/dev/null | head -1)"
+    _FF="$(ls -d "$_D"/ffmpeg-x/ffmpeg-* 2>/dev/null | head -1)"
+    export CPATH="$_SDL/include;$_FF/include;$_D/vulkan-headers/include;$_D/glslang/include"
+    export LIBRARY_PATH="$_SDL/lib;$_FF/lib;$_D/glslang/lib"
+    export WTBUILD_GLSLANG_LIBS="$(echo "$_D"/glslang/lib/*.a) -static -lc++"
+    PATH="$(cygpath -u "$_SDL/bin"):$(cygpath -u "$_FF/bin"):$PATH"
+fi
+unset _D _SDL _FF

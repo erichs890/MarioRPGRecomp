@@ -18,8 +18,8 @@ _Última atualização: 2026-11-28 (sessão 1)_
 | # | Marco                                   | Estado | Data / evidência |
 |---|-----------------------------------------|--------|------------------|
 | 1 | `verify` aceita a build e `convert` gera os ELFs | ✅ | 2026-11-27: `verify: OK — build 1.0.1 / main 97f9664c…`; dump falso → `RECUSADO`; `tests/test_convert.py` → `convert: OK` (4 ELFs, `nnMain @ 0x62df30`) |
-| 2 | `lift` + `compile` + `link` → executável | — | |
-| 3 | Chega em `nnMain` sem crash             | — | |
+| 2 | `lift` + `compile` + `link` → executável | ✅ | 2026-11-28: `link: ok` — `build/game.dll` 202 MB (752 objetos), `build/witch-time-game.exe` 7,4 MB, `build/wt_glslang.dll` |
+| 3 | Chega em `nnMain` sem crash             | em andamento | 2026-11-28: imagem mapeada em `0x7100000000` e relocada; crash do host antes de chamar o jogo (ver abaixo) |
 | 4 | Unity inicializa                        | — | |
 | 5 | Primeiro frame via Vulkan               | — | |
 | 6 | Logos / título com áudio                | — | |
@@ -91,9 +91,17 @@ atualizado — em shells antigos use `source tools/env.sh`):
 | CMake / Ninja | 4.4.4 / 1.13.2 | |
 | Python, git, ffmpeg | 3.15 / — / 9.0.2 | já existiam (ffmpeg é só o binário, sem headers) |
 
-**Ainda faltam:** Vulkan SDK + glslang, SDL3 (dev, MinGW), FFmpeg (dev,
-shared) — só na hora de linkar o runtime (Fases 5–6); Ghidra + JDK e
-Il2CppDumper/Cpp2IL (Fases 2–3). REA MCP **sem backend utilizável**.
+Em `C:/Users/<user>/.stella-deps/` (baixados/compilados em 2026-11-28, mesmas
+versões do CI do Witch-Time salvo indicação): SDL3 3.4.18 (pacote MinGW
+oficial), Vulkan-Headers `vulkan-sdk-1.4.341.0`, glslang 16.6.0 (compilado
+aqui com llvm-mingw, estático), FFmpeg **8.1** LGPL shared (build do BtbN; o CI
+deles usa 7.1.5 — compilou e linkou sem erros, comportamento a validar).
+`tools/env.sh` exporta `CPATH`, `LIBRARY_PATH` e `WTBUILD_GLSLANG_LIBS`.
+
+**Para remover tudo:** `desinstalar-stella.exe` na raiz (fonte em
+`tools/desinstalar/desinstalar.c`; `--simular` só mostra os comandos).
+
+**Ainda faltam:** Ghidra + JDK e Il2CppDumper/Cpp2IL (Fases 2–3). REA MCP **sem backend utilizável**.
 
 Armadilhas encontradas:
 - **Espaço no caminho do projeto** (`mario rpg recomp`): `RUSTFLAGS` com `-L`
@@ -121,10 +129,37 @@ Armadilhas encontradas:
 | tables | ok — `runtime/gen/` (987 imports; 96 funções do sdk liftadas, 5 530 instruções; `nvn_devinfo.h`, `nvn_sdk_addrs.h`) |
 | lift | ok — 4 s, `build/gen_eh/` (mesmos números da medição abaixo) |
 | compile | ok — **752 arquivos em 8m56s** (8 jobs, i5-13450HX, `-march=x86-64-v3`), 0 falhas; `build/obj` = 267 MB; 42 arquivos com função > 5000 instruções compilada sem otimização (`optnone`, ver `build/obj/_report.txt`) |
-| link | **não rodado** (faltam SDL3, Vulkan, glslang, FFmpeg) |
+| link | ok — 9 s; runtime compilado aqui (69 arquivos C) + `game.dll`; precisou de `ldexp` em `wt_tables.c` (UPSTREAM.md) |
 
 Atenção: `targets/romfs` são hard links para os arquivos do dump — apagar
 `targets/` é seguro, mas **editar** um arquivo ali altera o dump.
+
+### Primeira execução (2026-11-28)
+
+```
+cd build/run
+WT_STRICT=report WT_ROMFS=<repo>/targets/romfs ../witch-time-game.exe ../../targets/exefs/main.elf
+```
+(com `source tools/env.sh` antes, para achar SDL3.dll e as DLLs do FFmpeg)
+
+O que funciona, segundo o log (`build/run1.log`):
+- `host address table: 154103 entries`;
+- `image mapped at 0x7100000000: 245957 relative relocations, 2251 to imported
+  symbols, 8 to undefined weak symbols (null), 0 unhandled` — confirma H3 em
+  parte (8 relocações para símbolos weak nulos);
+- proteção da imagem aplicada.
+
+Onde para: `HOST EXCEPTION 0xc0000005 at host address 00000001401174F8, reading
+address 0xffffffffffffffff`, **dentro do runtime** (não em código do jogo),
+logo depois das mensagens `nnmisc: "<símbolo>" is not an import of the game
+(typo?)` — ou seja, durante o registro de handlers/inicialização, antes de
+qualquer import ser chamado (`imports reached: 0`). `llvm-symbolizer` não
+resolveu o endereço com o `.pdb`; **hipótese**: algum registro específico de
+B3 (`b3_imports.c`, `game_shim_eh.c`, pcmenu) lê uma tabela/endereço que não
+existe no nosso `main`. Próximo passo de depuração: mapear o endereço para a
+função (`llvm-pdbutil`/`llvm-objdump -d` no exe, ou rodar sob `lldb`).
+
+Efeito colateral: o runtime escreve `config/graphics.ini` (ignorado pelo git).
 
 ## Fase 4 — primeira medição (adiantada, 2026-11-28)
 
@@ -158,9 +193,9 @@ Nada foi compilado ainda (marco 2 continua aberto).
 
 ## Próximos 3 passos
 
-1. Instalar Vulkan SDK, SDL3 e FFmpeg (dev, MinGW) e rodar `link` → marco 2;
-   só então podar do `runtime/` o que é específico de Bayonetta 3.
+1. Marco 3: achar a função do crash em `witch-time-game.exe` (`0x1401174f8`),
+   remover/neutralizar os registros específicos de B3 no runtime e chegar a
+   `nnMain`; depois seguir o ciclo "roda → para → corrige" com `WT_STRICT=report`.
 2. Implementar as ~1 480 instruções NEON que faltam no lifter, com testes, e
    escrever o capítulo 4.
-3. Fase 2: `docs/hle_gap.md` (`runtime/gen/imports_all.txt` × handlers) e call
-   sites por import.
+3. Fase 2: `docs/hle_gap.md` (`runtime/gen/imports_all.txt` × handlers).
