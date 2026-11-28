@@ -1,6 +1,6 @@
 # STATUS — stella-recomp
 
-_Última atualização: 2026-11-27 (sessão 1)_
+_Última atualização: 2026-11-28 (sessão 1)_
 
 ## Build travada
 
@@ -79,12 +79,53 @@ Alternativas: (a) rodar REA/Ghidra no WSL/Linux; (b) Rizin via REA
 (`execute_rizin_command`), se instalado; (c) IDA; (d) Ghidra headless direto
 com scripts próprios, sem o REA.
 
-## Ambiente (o que falta instalar)
+## Ambiente
 
-Disponível: Python 3.15, git, ffmpeg.
-**Faltando:** clang ≥ 19 + lld, cargo (Rust), CMake/Ninja, Vulkan SDK + glslang,
-SDL3, Ghidra (+ GhidraSwitchLoader), Il2CppDumper/Cpp2IL. REA MCP conectado,
-**sem backend utilizável** (ver bloqueio acima).
+Instalado em 2026-11-28 via winget (escopo do usuário; PATH do usuário já
+atualizado — em shells antigos use `source tools/env.sh`):
+
+| Ferramenta | Versão | Observação |
+|---|---|---|
+| llvm-mingw (UCRT) | clang/lld 23.1.6 | mesmo toolchain do Witch-Time no Windows; gera AArch64 também |
+| Rust (rustup 1.29.3) | cargo 1.100.1, host `x86_64-pc-windows-gnullvm` | sem MSVC; linka com o clang do llvm-mingw |
+| CMake / Ninja | 4.4.4 / 1.13.2 | |
+| Python, git, ffmpeg | 3.15 / — / 9.0.2 | já existiam (ffmpeg é só o binário, sem headers) |
+
+**Ainda faltam:** Vulkan SDK + glslang, SDL3 (dev, MinGW), FFmpeg (dev,
+shared) — só na hora de linkar o runtime (Fases 5–6); Ghidra + JDK e
+Il2CppDumper/Cpp2IL (Fases 2–3). REA MCP **sem backend utilizável**.
+
+Armadilhas encontradas:
+- **Espaço no caminho do projeto** (`mario rpg recomp`): `RUSTFLAGS` com `-L`
+  quebra. Bibliotecas auxiliares ficam em `C:/Users/<user>/.stella-deps/`.
+  Pode voltar a incomodar no `compile`/`link`; se acontecer, considerar mover
+  o projeto para um caminho sem espaços (pedir confirmação).
+- Compilar o `wtbuild` no Windows sem MSVC exige o contorno do CI deles para a
+  crate `intel_tex_2` (copiar os `.lib` do ISPC com nome gnullvm + 5 arquivos
+  `.a` vazios + `CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_RUSTFLAGS`); ver
+  `reference/witch-time/.github/workflows/release.yml` linhas ~535–542.
+  No nosso fork isso some, porque `texpack.rs` (BC7 dos `.pkz`) não será importado.
+
+## Fase 4 — primeira medição (adiantada, 2026-11-28)
+
+`wtbuild` da referência compilado sem alterações e rodado no nosso `main`
+(`wtbuild nso2elf` + `wtbuild lift --no-patches`, saída em `analysis/wt/`):
+
+| Métrica | Valor |
+|---|---|
+| Tempo do lift | 3 s |
+| Funções | 154 103 (152 217 vindas de FDEs da `.eh_frame`) |
+| Instruções | 9 210 621 |
+| Arquivos C gerados | 750 (698 MB) |
+| Funções com LSDA / landing pads | 1 929 / 15 565 |
+| Não traduzidas | 69 959 (0,76%) |
+
+Das não traduzidas: 68 330 são palavras `0x00000000` (padding) e 148 são
+`udf` (`0xe7ffdefe`, traps). **Faltam de verdade ~1 480 instruções**, quase
+todas NEON: `simd-i3` 579, `simd-misc` 431, `simd-f3` 296, `simd-e` 92,
+`simd-shift` 67, `dp2` 9. Encodings mais comuns: `0x0e216800` (105),
+`0x0e616800` (44), `0x0e617800` (40), `0x0e214041` (28), `0x0ea1ac21` (26).
+Nada foi compilado ainda (marco 2 continua aberto).
 
 ## Perguntas abertas / hipóteses
 
@@ -97,10 +138,10 @@ SDL3, Ghidra (+ GhidraSwitchLoader), Il2CppDumper/Cpp2IL. REA MCP conectado,
 
 ## Próximos 3 passos
 
-1. Fase 2.1/2.2 sem depender do REA: `analysis/hle_surface.csv` (símbolo, nº de
-   call sites contando `bl` para cada stub da PLT, categoria) e `docs/hle_gap.md`.
-2. Destravar um backend de análise (WSL+Ghidra ou IDA) para xrefs/pseudocódigo;
-   até lá, usar desmontagem própria/objdump quando o toolchain estiver instalado.
-3. Instalar toolchain (LLVM ≥ 19 com alvo AArch64, Rust, Vulkan SDK, SDL3) e
-   rodar o `wtbuild lift` do Witch-Time sobre o nosso `main.elf` para a primeira
-   medição da Fase 4.
+1. Importar lifter + runtime do Witch-Time para o repositório (commit separado,
+   `UPSTREAM.md`), trocar `verify` pelos nossos hashes, e identificar/implementar
+   as ~1 480 instruções NEON que faltam (com testes) — Fase 4.
+2. Fase 2.1/2.2: `analysis/hle_surface.csv` e `docs/hle_gap.md` (o `wtbuild tables`
+   gera `imports_all.txt`; `WT_STRICT=report` lista imports sem handler).
+3. Rodar `compile` numa amostra dos 750 arquivos para medir tempo/tamanho, e
+   decidir sobre Ghidra+JDK / Il2CppDumper para a Fase 3.
