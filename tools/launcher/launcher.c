@@ -240,18 +240,19 @@ static void do_stop(void) {
 }
 static void do_play(void) {
     wchar_t cmd[MAX_PATH * 3], cwd[MAX_PATH], v[MAX_PATH], logf[MAX_PATH];
-    int vulkan = SendMessageW(g_renderer, CB_GETCURSEL, 0, 0) == 1;
+    int vulkan = SendMessageW(g_renderer, CB_GETCURSEL, 0, 0) == 0;       /* a primeira opção da lista é o Vulkan */
     swprintf(cwd, MAX_PATH, L"%ls\\build\\run", g_root);
     CreateDirectoryW(cwd, NULL);
     swprintf(v, MAX_PATH, L"%ls\\targets\\romfs", g_root);
     SetEnvironmentVariableW(L"WT_ROMFS", v);
-    /* OpenGL: o renderizador herdado, que hoje desenha tudo o que foi testado. Vulkan: o renderizador principal do
-     * projeto, ainda com recursos faltando; WT_VK_MISSING=warn faz ele avisar no log e seguir em vez de parar. */
+    /* Vulkan: o renderizador principal; desenha os personagens corretamente. Ainda tem recursos faltando, e
+     * WT_VK_MISSING=warn faz ele avisar no log e seguir em vez de parar. OpenGL: o renderizador herdado; não traduz
+     * os shaders dos personagens ("warp shuffle"), que saem como silhuetas pretas. */
     SetEnvironmentVariableW(L"WT_RENDERER", vulkan ? NULL : L"gl");
     SetEnvironmentVariableW(L"WT_VK_MISSING", vulkan ? L"warn" : NULL);
     swprintf(cmd, MAX_PATH * 3, L"\"%ls\\%ls\" \"..\\..\\targets\\exefs\\main.elf\"", g_root, GAME_EXE);
     swprintf(logf, MAX_PATH, L"%ls\\build\\jogar.log", g_root);
-    log_line(vulkan ? L"Iniciando o jogo (Vulkan, experimental). Log em build\\jogar.log" : L"Iniciando o jogo (OpenGL). Log em build\\jogar.log");
+    log_line(vulkan ? L"Iniciando o jogo (Vulkan). Log em build\\jogar.log" : L"Iniciando o jogo (OpenGL). Log em build\\jogar.log");
     InterlockedExchange(&g_playing, 1);
     if (!start_process(cmd, cwd, 1, 0, logf)) { InterlockedExchange(&g_playing, 0); log_line(L"Não consegui iniciar o jogo."); }
     refresh_status();
@@ -311,8 +312,8 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         g_play = mk(L"BUTTON", L"Jogar", BS_DEFPUSHBUTTON, 0, 0, 0, 0, ID_PLAY);
         mk(L"STATIC", L"Renderizador:", 0, 0, 0, 0, 0, ID_HELP);
         g_renderer = mk(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_VSCROLL, 0, 0, 0, 0, ID_RENDERER);
-        SendMessageW(g_renderer, CB_ADDSTRING, 0, (LPARAM)L"OpenGL (recomendado por enquanto)");
-        SendMessageW(g_renderer, CB_ADDSTRING, 0, (LPARAM)L"Vulkan (experimental)");
+        SendMessageW(g_renderer, CB_ADDSTRING, 0, (LPARAM)L"Vulkan (recomendado)");
+        SendMessageW(g_renderer, CB_ADDSTRING, 0, (LPARAM)L"OpenGL (personagens saem em silhueta)");
         SendMessageW(g_renderer, CB_SETCURSEL, 0, 0);
         g_progress = CreateWindowExW(0, PROGRESS_CLASSW, L"", WS_CHILD | WS_VISIBLE | PBS_SMOOTH, 0, 0, 0, 0, h, (HMENU)(INT_PTR)ID_PROGRESS, GetModuleHandleW(NULL), NULL);
         g_log = mk(L"EDIT", L"", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL, 0, 0, 0, 0, ID_LOG);

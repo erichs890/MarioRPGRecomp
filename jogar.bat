@@ -9,8 +9,8 @@ rem   Z = A    X = B    C = X    V = Y    Q = L    E = R    A = ZL    S = ZR
 rem   Enter = +    Backspace = -    F1 = menu de opcoes do runtime
 rem Controles reconhecidos pelo SDL3 funcionam direto; os mapeamentos ficam em config\controllers.ini.
 rem
-rem Renderizador: por enquanto o OpenGL herdado (WT_RENDERER=gl). O Vulkan ainda nao desenha este jogo
-rem (docs\STATUS.md). Para tentar o Vulkan: apague a linha "set WT_RENDERER=gl" abaixo.
+rem Renderizador: Vulkan, no modo que avisa do que falta e segue (WT_VK_MISSING=warn). Para o OpenGL herdado
+rem (os personagens saem em silhueta preta), troque a linha "set WT_VK_MISSING=warn" por: set WT_RENDERER=gl
 setlocal
 set "RAIZ=%~dp0"
 
@@ -26,7 +26,7 @@ if not exist "%RAIZ%build\mario-rpg-recomp.exe" (
 if not exist "%RAIZ%build\run" mkdir "%RAIZ%build\run"
 
 set "WT_ROMFS=%RAIZ%targets\romfs"
-set WT_RENDERER=gl
+set WT_VK_MISSING=warn
 cd /d "%RAIZ%build\run"
 rem O log completo fica em build\jogar.log (util para relatar um problema).
 "..\mario-rpg-recomp.exe" "..\..\targets\exefs\main.elf" > "..\jogar.log" 2>&1

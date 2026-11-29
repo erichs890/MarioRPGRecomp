@@ -23,7 +23,7 @@ _Última atualização: 2026-11-28 (sessão 1, fim)_
 | 4 | Unity inicializa                        | ✅ | 2026-11-28: com o GC ligado a engine inicializa, roda C# (exceções capturadas), faz coletas, lê as tabelas do jogo e o catálogo de Addressables e entra no laço principal (`build/run.log`) |
 | 5 | Primeiro frame via Vulkan               | ✅ (com ressalva) | 2026-11-29: Vulkan mostra "Loading...", título, menu e vídeo de abertura, mas só com `WT_VK_MISSING=warn` (3 recursos faltando; ver abaixo). OpenGL: o mesmo, sem ressalva |
 | 6 | Logos / título com áudio                | parcial | 2026-11-28: tela de título, menu de dificuldade e vídeo de abertura aparecem (OpenGL); som não conferido e o jogo avança sozinho (ver abaixo) |
-| 7 | Controle do Mario no mapa               | — | |
+| 7 | Controle do Mario no mapa               | ✅ (com ressalva) | 2026-11-29: primeira sala (castelo do Bowser) em tempo real a 60 fps, com a interface; o analógico programado (`WT_SCRIPT`) move o Mario. Ressalvas: só entrada programada foi testada; no Vulkan depende de `WT_VK_MISSING=warn`; no OpenGL o Mario sai em silhueta |
 | 8 | Batalha completa                        | — | |
 | 9 | Salvar e carregar                       | — | |
 | 10| Zerar um capítulo                       | — | |
@@ -191,16 +191,25 @@ dados do cabeçalho. Limite do teste: `tools/lifter-check` (comparação contra 
 
 | 21 | Vulkan parava no primeiro draw | (a) ignorava os binds separados; (b) o jogo desenha com **quads** (primitiva 7 da NVN), que o Vulkan não tem; (c) shaders maiores copiam o handle (`MOV rH, rOutro`) ou montam o par na ordem inversa; (d) `TLD (b)` | (a) `VStage.nsep` + `sep_apply` (os pares vão também no registro em disco; `MX_VK_VERSION` 26); (b) quads viram um draw indexado de triângulos (`quad_indices`); (c) `handle_words` segue cópias e `LOP.OR` em qualquer combinação; (d) `TLD (b)` pelo `op_tld` |
 
-**Onde está parado agora — título, menu e abertura nos dois renderizadores**
+**Onde está parado agora — dentro do jogo: a primeira sala, com o Mario andando**
 
-Mesma sequência nos dois (`tools/run.sh 45 WT_PRESS=Z,12,4 WT_SHOT=300 WT_SHOT_EVERY=240`): "Loading...", tela de
-título, menu de dificuldade, vídeo de abertura.
-- **OpenGL** (`WT_RENDERER=gl`): 0 draws pulados; 1 programa não traduzido ("warp shuffle", só existe no alvo Vulkan).
-- **Vulkan** (padrão): só chega lá com `WT_VK_MISSING=warn` (avisa e segue). Sem isso para na TRADUÇÃO de um
-  shader com `sampler2DMS`. Três recursos faltam e aparecem no log:
-  `a shader sampler of type sampler2DMS`, `nvnCommandBufferSetViewportSwizzles`, e
-  `CopyBufferToTexture / WriteTexels into a depth, ASTC-decoded or 3-component texture` (1 768 chamadas em 45 s).
-  Compute: `program #11 ... texture handle at constant buffer word 72` (não traduzido nos dois).
+Roteiro usado (`tools/run.sh 115 WT_VK_MISSING=warn "WT_SCRIPT=10:Z 14:Z 30:! 32+1.5:! 36:! 40:Z ... 100+2.5:r" WT_SHOT=5400 WT_SHOT_EVERY=500`):
+A no título, A no menu de dificuldade, `+` para pular a abertura em vídeo, A nos diálogos, depois analógico para a direita.
+- depois do vídeo vem uma cena em tempo real (a ponte do castelo: mais de 1 500 draws por quadro, 60 fps) e então a
+  primeira sala jogável, com a interface (Items / Special / Menu, HP 20/20, flor 10/10);
+- o Mario **anda**: com `r` por 2,5 s ele sai do tapete e vai até as estátuas (quadro 6500 no Vulkan); no OpenGL,
+  `r` e depois `d` o levam do centro do tapete à borda da frente;
+- por volta de t = 92 s o jogo chama `nn::fs::Commit` (grava dados de save) — sem handler; ver abaixo.
+
+Diferença entre os renderizadores nesta cena:
+- **Vulkan** (`WT_VK_MISSING=warn`): o Mario aparece correto e colorido. Faltam, com aviso no log:
+  `nvnCommandBufferSetViewportSwizzles`, `CopyBufferToTexture / WriteTexels into a depth, ASTC-decoded or
+  3-component texture` (2 590 chamadas em 115 s), `CopyTextureToTexture within one texture`, e na tradução
+  `a shader sampler of type sampler2DMS`. Não sei o que deixa de aparecer por causa deles.
+- **OpenGL** (`WT_RENDERER=gl`): o Mario sai como **silhueta preta** e o tapete pisca preto em alguns quadros. Causa
+  provável: os shaders dos personagens usam "warp shuffle" (derivadas entre pixels vizinhos), que o tradutor só
+  suporta no alvo Vulkan (`machine code not translated: warp shuffle (OpenGL target)`, programas #63, #85, #109...).
+Por isso o launcher e o `jogar.bat` passaram a usar o Vulkan por padrão.
 
 Para jogar: `mario-rpg-launcher.exe` na raiz (fonte em `tools/launcher/`; compila com `tools/launcher/build.sh`) ou
 `jogar.bat`. O launcher mostra o estado, roda o `wtbuild setup` com a saída ao vivo e inicia o jogo com o
@@ -211,22 +220,23 @@ sozinho" visto antes era o teclado real com a janela em foco; `tools/run.sh` rod
 Só o teclado virtual foi testado: controle físico (SDL3) e teclado real ficam para teste manual.
 
 O que falta, em ordem:
-1. **Seguir o jogo além da abertura** (primeiro mapa: marco 7) com `WT_PRESS` / `WT_SCRIPT` e corrigir o que aparecer.
-2. **Vulkan**: os três recursos acima; depois disso ele pode ser o padrão do launcher.
-3. **Som**: o runtime conta áudio não nulo (`6 s with sound`), mas ninguém ouviu; a música em Opus sai em silêncio
-   sem a libopus (`HardwareOpusMultiStreamDecoder::Initialize(48000 Hz, 2 canais...)`); o AudioRenderer (34 imports)
-   ainda não foi alcançado.
-4. **Título**: a tela não mostra menu nem "press any button"; conferir se falta algum draw.
+1. **Save**: `nn::fs::Commit` e `nn::oe::EnterExitRequestHandlingSection` / `Leave...` sem handler — o jogo acha que
+   gravou; nada foi conferido sobre onde o save vai parar nem se carrega (marco 9).
+2. **Seguir jogando** com roteiros (`WT_SCRIPT`): sair da sala, primeira batalha (marco 8).
+3. **Vulkan**: os recursos listados acima, para rodar sem `WT_VK_MISSING=warn`.
+4. **Som**: o runtime conta áudio não nulo, mas ninguém ouviu; a música em Opus sai em silêncio sem a libopus; o
+   AudioRenderer (34 imports) ainda não foi alcançado.
 5. **Imports sem handler já chamados**: `nn::time::ToPosixTime`, `std::chrono::system_clock::now`, `TimerEvent`
    (`Initialize` / `StartPeriodic` / `Wait`: uma thread gira em falso), vibração (`VibrationMixer::SetMixMode`,
    `VibrationNodeConnection::Connect` / `GetModulation`, `VibrationNode::Update`, `VibrationPlayer::Play` / `Stop` /
    `SetVibrationFileAddress`, `ParseVibrationFile`), `nn::cstd::IsNan` / `IsInf`,
    `StandardAllocator::GetAllocatableSize`.
-6. **Shaders**: `TLD4 (b)`, `TXD (b)`, `TMML (b)`; texturas de formato inteiro por pares separados nunca são marcadas.
-7. **Vídeo**: o decodificador entrega 1 quadro por pacote assim que chega (sem tempo de apresentação); a textura tem
-   1088 linhas e o quadro 1080.
-8. **NVN**: `nvnCommandBufferSetControlMemoryCallbackEnabled` e `nvnCommandBufferSetProvokingVertexMode`.
-9. `FreeAddressRegion` recebe o endereço alinhado, não a base da reserva: o `VirtualFree` falha em silêncio.
+6. **Shaders**: `TLD4 (b)`, `TXD (b)`, `TMML (b)`; compute "texture handle at constant buffer word 72"; texturas de
+   formato inteiro por pares separados nunca são marcadas; "warp shuffle" no alvo OpenGL.
+7. **Título**: a tela não mostra menu nem "press any button"; conferir se falta algum draw.
+8. **Vídeo**: o decodificador entrega 1 quadro por pacote assim que chega (sem tempo de apresentação).
+9. **NVN**: `nvnCommandBufferSetControlMemoryCallbackEnabled` e `nvnCommandBufferSetProvokingVertexMode`.
+10. `FreeAddressRegion` recebe o endereço alinhado, não a base da reserva: o `VirtualFree` falha em silêncio.
 
 Hipóteses desta etapa e das anteriores (sem console para conferir): bases 90 e 346 das tabelas de textura e sampler
 separados em `c2`; em `TXQ (b)` o handle no registrador dos bits 8..15; a textura de saída do vídeo ser sempre RGBA8.
@@ -289,8 +299,8 @@ Nada foi compilado ainda (marco 2 continua aberto).
 
 ## Próximos 3 passos
 
-1. Seguir o jogo além da abertura com `WT_PRESS` / `WT_SCRIPT` até o primeiro mapa (marco 7), corrigindo o que
-   aparecer (imports sem handler, shaders, áudio).
-2. Vulkan: `sampler2DMS`, `SetViewportSwizzles` e a escrita de texels que falta, para ele rodar sem
-   `WT_VK_MISSING=warn` e virar o padrão do launcher.
-3. Capítulos 4 (lifter), 5 (HLE) e 6 (GPU e vídeo) — o material está nesta página e continua devendo.
+1. Save (`nn::fs::Commit`, onde os dados ficam, carregar de volta) e seguir jogando por roteiro até a primeira
+   batalha (marcos 8 e 9).
+2. Vulkan sem `WT_VK_MISSING=warn`: `SetViewportSwizzles`, a escrita de texels que falta, `CopyTextureToTexture`
+   dentro da mesma textura, `sampler2DMS`.
+3. Capítulos 4 (lifter), 5 (HLE) e 6 (GPU e vídeo) — o material está nesta página e continua devendo; som (libopus).
