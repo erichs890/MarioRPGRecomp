@@ -171,3 +171,13 @@ Alterações em arquivos copiados (marcadas `[stella]`):
 - `tools/wtbuild/src/link.rs`, `setup.rs`, `target.rs`: o programa no Windows chama-se `mario-rpg-recomp.exe`
   (constante `WIN_EXE`); `runtime/display.c` e `runtime/nnaudio.c` aceitam os dois nomes para janela visível e som.
 - `tools/disasm.py` (próprio): opção `--elf <módulo>`.
+
+### 2026-11-29 — Vulkan (pares separados, quads), rastreio de handle mais geral, launcher
+
+- `runtime/nvn_vk_m4.c`: `VStage.nsep / sep_tex / sep_smp`, os mesmos campos no fim de `StageRec`,
+  `MX_VK_VERSION` 24 → 26 (os registros antigos em `cache/vk` deixam de valer).
+- `runtime/nvn_vk_draw.c`: `vk_set_unit` (o corpo de `OP_TEXTURES`, agora uma função), `sep_apply`, binds separados
+  em `R.sep_tex / R.sep_smp`; quads (`quad_indices`, rótulo `draw_elements`).
+- `runtime/mx_translate.c`: `handle_words` (substitui o casamento fixo de `sep_unit`), `TLD (b)`.
+- Arquivos novos (próprios): `tools/launcher/` (launcher nativo do Windows, sem relação de código com o launcher do
+  Witch-Time), `jogar.bat`; `tools/run.sh` roda com `WT_SHOW=0`.

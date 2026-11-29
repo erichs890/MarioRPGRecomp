@@ -1,0 +1,2 @@
+// Recursos do launcher: so o manifesto (tipo 24 = RT_MANIFEST, id 1 = o manifesto do executavel).
+1 24 "launcher.manifest"
