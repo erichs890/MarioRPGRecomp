@@ -200,7 +200,12 @@ void sdk_host_call(Ctx *c, int index) {
         }
         g_host_fn[index] = f;
     }
-    f(c);
+    /* [stella] handler do host chamado pelo codigo traduzido do SDK: tambem e um ponto seguro do GC (os_threads.c) */
+    { void os_gc_enter_host(Ctx *c); void os_gc_leave_host(void); int os_gc_in_host(void);
+      int nested = os_gc_in_host();
+      if (!nested) os_gc_enter_host(c);
+      f(c);
+      if (!nested) os_gc_leave_host(); }
 }
 
 void sdk_trap_call(Ctx *c, const char *name) {

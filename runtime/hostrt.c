@@ -269,10 +269,18 @@ void call_indirect(Ctx *c, uint64_t addr) {
 static _Thread_local Ctx *t_cur_ctx;
 Ctx *current_guest_ctx(void) { return t_cur_ctx; }            /* [Recomps#1] watch.c */
 
+/* [stella] os_threads.c: pontos seguros para o coletor de lixo do jogo (ver o comentario la). Um handler do host e
+ * um trecho "seguro" (o Ctx esta completo e ninguem mexe em objetos do jogo); codigo do jogo nao e. */
+void os_gc_enter_host(Ctx *c);
+void os_gc_leave_host(void);
+int os_gc_in_host(void);
 void call_guest(Ctx *c, uint64_t addr) {
     Ctx *saved = t_cur_ctx;
     t_cur_ctx = c;
+    int from_handler = os_gc_in_host();      /* [stella] um handler chamando codigo do jogo: deixa de ser seguro durante a chamada */
+    if (from_handler) os_gc_leave_host();
     call_indirect(c, addr);
+    if (from_handler) os_gc_enter_host(c);
     t_cur_ctx = saved;
 }
 
@@ -429,7 +437,7 @@ static void host_import_real(Ctx *c, int sym) {
         if (!init) { const char *e = getenv("WT_TRACE_RET"); if (e) sscanf(e, "%llx:%llx", (unsigned long long *)&lo, (unsigned long long *)&hi); init = 1; }
         if (hi && g_handlers[sym]) {
             uint64_t a0 = c->x[0], a1 = c->x[1], a2 = c->x[2], from = c->x[30] - 4, out = 0;
-            g_handlers[sym](c);
+            os_gc_enter_host(c); g_handlers[sym](c); os_gc_leave_host();
             MEMORY_BASIC_INFORMATION mi;
             if (a0 > 0x10000 && VirtualQuery((void *)(uintptr_t)a0, &mi, sizeof mi) && mi.State == MEM_COMMIT && !(mi.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
                 out = *(uint64_t *)(uintptr_t)(a0 & ~7ull);
@@ -444,7 +452,7 @@ static void host_import_real(Ctx *c, int sym) {
         uint64_t saved_from = c->import_from;
         c->in_import = dyn_syms[sym].name;
         c->import_from = c->x[30] - 4;
-        g_handlers[sym](c);
+        os_gc_enter_host(c); g_handlers[sym](c); os_gc_leave_host();      /* [stella] ponto seguro do GC */
         c->in_import = saved_name;
         c->import_from = saved_from;
         if (g_guest_frozen) guest_freeze_wait();
@@ -465,7 +473,7 @@ static void host_import_real(Ctx *c, int sym) {
     uint64_t saved_from = c->import_from;
     c->in_import = dyn_syms[sym].name;
     c->import_from = c->x[30] - 4;
-    if (fn) fn(c);
+    if (fn) { os_gc_enter_host(c); fn(c); os_gc_leave_host(); }      /* [stella] ponto seguro do GC */
     else {
         /* No handler: the symbol belongs to a module that is not loaded (the script modules bind theirs at nn::ro::LoadModule)
          * or was never implemented. The console would fault on the unresolved address; a silent 0 is a fake answer. */

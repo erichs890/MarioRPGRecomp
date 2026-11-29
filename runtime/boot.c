@@ -241,6 +241,7 @@ static DWORD WINAPI guest_main(LPVOID arg) {
     { void hitch_set_main(Ctx *c); hitch_set_main(&c); }      /* hitch.c: WT_HITCH */
     g_main_stack_base = (uint64_t)stack;
     g_main_stack_size = stack_size;
+    { void os_main_thread_publish(void); os_main_thread_publish(); }   /* [stella] os_threads.c: pilha e id na ThreadType, para o GC do jogo */
 
     /* [witchtime] main's DT_INIT first, as the loader runs it: its __nnmusl_init_dso registers main's TLS (b3_imports.c) */
     printf("\n[phase 0] DT_INIT\n");

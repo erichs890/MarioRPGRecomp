@@ -40,6 +40,11 @@ typedef struct Obj {
     uint64_t target, user;                   /* multi-wait holders */
     struct Obj *holders[64];                 /* multi-wait */
     int holder_count;
+    /* [stella] coletor de lixo (ver "suporte ao coletor de lixo" mais abaixo) */
+    Ctx *gc_ctx;                             /* registradores do jogo desta thread */
+    volatile LONG gc_safe;                   /* 1 = dentro de um handler do host: o Ctx esta completo e parado */
+    volatile LONG gc_suspend;                /* contador de nn::os::SuspendThread pendentes */
+    int gc_hard;                             /* 1 = foi preciso congelar pelo Windows (plano B) */
 } Obj;
 
 #define BUCKETS 65536
@@ -208,6 +213,113 @@ uint64_t os_main_thread_type(void) { return (uint64_t)(uintptr_t)g_main_thread; 
 uint64_t g_main_stack_base, g_main_stack_size;        /* set by boot.c */
 static volatile LONG g_thread_count;
 
+
+/* ================================================================== [stella] suporte ao coletor de lixo do IL2CPP
+ * O Boehm GC que a Unity embute no jogo precisa, numa coleta, de três coisas do sistema:
+ *   1. saber ONDE fica a pilha de cada thread. No Switch ele não pergunta: lê direto da estrutura nn::os::ThreadType
+ *      (evidência: main 0x11082ec `ldp x0, x8, [thread, #0x50]` = base e tamanho da pilha; main 0x1108064
+ *      `ldr w21, [thread, #0x1b0]` = identificador comparado com a tabela de threads registradas, onde 0 = vazio).
+ *      O runtime herdado guarda esses dados só do lado do host; sem os campos preenchidos o GC não varria pilha
+ *      nenhuma e liberava objetos vivos. os_thread_publish() escreve os três campos.
+ *   2. PARAR as outras threads (nn::os::SuspendThread) para que ninguém mexa em objetos durante a marcação;
+ *   3. ler os REGISTRADORES de cada thread parada (nn::os::GetThreadContext), porque um ponteiro pode estar só lá.
+ *
+ * O ponto delicado é o 3. No console os registradores do jogo são os do processador. Aqui eles vivem na struct Ctx,
+ * mas o compilador pode manter um c->x[n] num registrador do PC por um trecho e só gravá-lo de volta mais tarde.
+ * Se congelássemos a thread num instante qualquer, o Ctx poderia estar desatualizado. Há porém momentos em que o
+ * Ctx está garantidamente completo: quando o código traduzido chama algo de fora (um import). O compilador não
+ * enxerga o outro lado da chamada, então precisa gravar tudo antes.
+ *
+ * Daí o esquema de "pontos seguros" (safepoints), o mesmo de máquinas virtuais como a JVM:
+ *   - cada thread tem gc_safe: 1 enquanto está dentro de um handler do host, 0 enquanto roda código traduzido;
+ *   - SuspendThread levanta gc_suspend e ESPERA a thread ficar segura;
+ *   - ao sair de um handler, a thread vê gc_suspend e fica parada ali até o ResumeThread.
+ * Uma thread bloqueada dentro de um handler (esperando evento, dormindo) já está segura e nem precisa acordar.
+ *
+ * Limitações conhecidas (comentadas onde aparecem): uma thread que gire muito tempo sem chamar nenhum import cai
+ * no plano B (SuspendThread do Windows, Ctx possivelmente desatualizado, com aviso no log); e depois de uma exceção
+ * C++ o estado pode ficar "seguro" até o import seguinte. */
+static volatile LONG g_next_thread_id = 1;
+static _Thread_local Obj *t_self;                    /* registro da thread atual (cache: evita a busca na tabela) */
+
+/* Escreve na ThreadType do jogo os campos que o GC lê diretamente. */
+static void os_thread_publish(uint64_t key, uint64_t stack, uint64_t size) {
+    wr64(key + 0x50, stack);                         /* base (endereço mais baixo) da pilha */
+    wr64(key + 0x58, size);                          /* tamanho da pilha */
+    if (rd32(key + 0x1b0) == 0) wr64(key + 0x1b0, (uint64_t)InterlockedIncrement(&g_next_thread_id));
+}
+void os_main_thread_publish(void) {                  /* boot.c, depois de criar a pilha da thread principal */
+    os_thread_publish((uint64_t)(uintptr_t)g_main_thread, g_main_stack_base, g_main_stack_size);
+}
+static Obj *gc_self(void) {
+    if (!t_self) t_self = obj(t_thread ? t_thread : (uint64_t)(uintptr_t)g_main_thread);
+    return t_self;
+}
+/* hostrt.c chama os dois abaixo em volta de cada handler de import (e call_guest faz o inverso em volta de código
+ * do jogo chamado de dentro de um handler). */
+void os_gc_enter_host(Ctx *c) {
+    Obj *o = gc_self();
+    o->gc_ctx = c;
+    o->gc_safe = 1;                                  /* x86 preserva a ordem das escritas: basta uma atribuição */
+}
+void os_gc_leave_host(void) {
+    Obj *o = gc_self();
+    for (;;) {
+        InterlockedExchange(&o->gc_safe, 0);         /* escrita com barreira: o SuspendThread precisa vê-la antes de ler gc_suspend aqui */
+        if (!o->gc_suspend) return;                  /* caso normal: ninguém pediu para parar */
+        InterlockedExchange(&o->gc_safe, 1);         /* pediram: volta a ficar segura e espera o Resume */
+        EnterCriticalSection(&o->cs);
+        while (o->gc_suspend) SleepConditionVariableCS(&o->cv, &o->cs, 50);
+        LeaveCriticalSection(&o->cs);
+    }
+}
+int os_gc_in_host(void) { return t_self ? t_self->gc_safe : 0; }
+
+/* void nn::os::SuspendThread(ThreadType *) — devolve só quando a thread está parada num ponto seguro. */
+static void os_SuspendThread(Ctx *c) {
+    Obj *o = obj(A0);
+    if (InterlockedIncrement(&o->gc_suspend) > 1) return;          /* já estava suspensa: só conta */
+    if (o->finished || (!o->thread && A0 != (uint64_t)(uintptr_t)g_main_thread)) return;   /* nunca iniciada ou já terminou */
+    for (int spins = 0; !o->gc_safe; spins++) {
+        if (spins < 2000) { SwitchToThread(); continue; }
+        if (spins < 2100) { Sleep(1); continue; }
+        /* Plano B: ~100 ms sem chegar a um import. Congela pelo Windows mesmo; o Ctx pode estar atrasado. */
+        if (o->thread && SuspendThread(o->thread) != (DWORD)-1) {
+            o->gc_hard = 1;
+            printf("[stella] GC: thread %s parada fora de um ponto seguro (f_%llx); registradores podem estar desatualizados\n",
+                   o->name ? (const char *)(uintptr_t)o->name : "?", o->gc_ctx ? (unsigned long long)o->gc_ctx->fn : 0ull);
+        }
+        break;
+    }
+}
+/* void nn::os::ResumeThread(ThreadType *) */
+static void os_ResumeThread(Ctx *c) {
+    Obj *o = obj(A0);
+    if (o->gc_suspend <= 0) return;                                 /* o GC chama Resume para todas, suspensas ou não */
+    if (InterlockedDecrement(&o->gc_suspend) > 0) return;
+    if (o->gc_hard) { o->gc_hard = 0; ResumeThread(o->thread); }
+    EnterCriticalSection(&o->cs);
+    WakeAllConditionVariable(&o->cv);
+    LeaveCriticalSection(&o->cs);
+}
+/* int nn::os::GetThreadSuspendCount(const ThreadType *) */
+static void os_GetThreadSuspendCount(Ctx *c) { RET((uint64_t)(uint32_t)obj(A0)->gc_suspend); }
+/* void nn::os::GetThreadContext(ThreadContextInfo *out, const ThreadType *)
+ * Layout deduzido do uso em main 0x11080ac..0x11082cc (HIPÓTESE para os campos que o GC não lê):
+ *   +0x000 x0..x28 (29 x 8)   +0x0e8 fp (x29)   +0x0f0 lr (x30)   +0x0f8 sp   +0x100 pc   +0x108 pstate (32 bits)
+ *   +0x110 v0..v31 (32 x 16)                                                    total 0x310 (o jogo reserva 0x320) */
+static void os_GetThreadContext(Ctx *c) {
+    uint64_t out = A0;
+    Obj *o = obj(A1);
+    memset((void *)(uintptr_t)out, 0, 0x310);
+    Ctx *t = o->gc_ctx;
+    if (!t) return;                                  /* thread que ainda não rodou nada: nada a mostrar */
+    for (int i = 0; i < 31; i++) wr64(out + 8ull * i, t->x[i]);
+    wr64(out + 0xf8, t->x[31]);
+    wr64(out + 0x100, t->fn);
+    for (int i = 0; i < 32; i++) { wr64(out + 0x110 + 16ull * i, t->v[i].d[0]); wr64(out + 0x118 + 16ull * i, t->v[i].d[1]); }
+}
+
 static Ctx *new_ctx(uint64_t stack_top) {
     Ctx *c = _aligned_malloc(sizeof *c, 16);
     memset(c, 0, sizeof *c);
@@ -256,6 +368,7 @@ static DWORD WINAPI thread_main(LPVOID arg) {
     wr64(c->tpidr + 0x1f8, o->key);                   /* Horizon thread-local region: the ThreadType pointer lives at +0x1f8 */
     LONG slot = InterlockedIncrement(&g_threads_n) - 1;
     if (slot < 256) { g_threads[slot].o = o; g_threads[slot].c = c; }
+    t_self = o; o->gc_ctx = c;                        /* [stella] para o GC: esta thread e o seu Ctx */
     c->x[0] = o->arg;
     trace_printf("--- thread %llx started (entry %llx, name %s)\n", (unsigned long long)o->key, (unsigned long long)o->fn,
                  o->name ? (const char *)(uintptr_t)o->name : "?");
@@ -275,6 +388,8 @@ static void os_CreateThread(Ctx *c) {                 /* (ThreadType*, fn, arg, 
     o->fn = A1; o->arg = A2; o->stack = A3; o->stack_size = A4; o->priority = (int)c->x[5];
     o->finished = 0; o->thread = NULL; o->name = 0;
     o->ideal_core = OS_DEFAULT_CORE; o->core_mask = 1ull << OS_DEFAULT_CORE; o->core_set = 1;
+    o->gc_ctx = NULL; o->gc_safe = 0; o->gc_suspend = 0; o->gc_hard = 0;
+    os_thread_publish(A0, A3, A4);  /* [stella] pilha e identificador onde o GC do jogo os le */
     wr8(A0 + 0x40, 1);              /* [Recomps#1] ThreadType state = initialised [sdk 0x8a71c]: our game reads it inline */
     RET(0);
 }
@@ -693,6 +808,10 @@ static const ImportDef thread_imports[] = {
     {OS("16AcquireSemaphoreEPNS0_13SemaphoreTypeE"), sem_acquire}, {OS("16ReleaseSemaphoreEPNS0_13SemaphoreTypeE"), sem_release},
     {OS("16ReleaseSemaphoreEPNS0_13SemaphoreTypeEi"), sem_release_n},          /* [Recomps#1] */
     {OS("21TimedAcquireSemaphoreEPNS0_13SemaphoreTypeENS_8TimeSpanE"), sem_timed_acquire},      /* [stella] */
+    {OS("13SuspendThreadEPNS0_10ThreadTypeE"), os_SuspendThread},                               /* [stella] */
+    {OS("12ResumeThreadEPNS0_10ThreadTypeE"), os_ResumeThread},                                 /* [stella] */
+    {OS("21GetThreadSuspendCountEPKNS0_10ThreadTypeE"), os_GetThreadSuspendCount},              /* [stella] */
+    {OS("16GetThreadContextEPNS0_24ThreadContextInfoAarch64EPKNS0_10ThreadTypeE"), os_GetThreadContext},   /* [stella] */
     {OS("17GetThreadCoreMaskEPiPmPKNS0_10ThreadTypeE"), os_GetThreadCoreMask},                  /* [stella] */
     {OS("20SetThreadNamePointerEPNS0_10ThreadTypeEPKc"), os_SetThreadName},                     /* [stella] */
     {OS("19InitializeMultiWaitEPNS0_13MultiWaitTypeE"), mw_init}, {OS("17FinalizeMultiWaitEPNS0_13MultiWaitTypeE"), nothing},
