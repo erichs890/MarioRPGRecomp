@@ -797,6 +797,130 @@ static void opus_constructor(Ctx *c) {                /* HardwareOpusDecoder(int
     wr64(A0 + OBJ_RATE, 0);
 }
 
+/* ---------------------------------------------------------------- [stella] nn::codec::HardwareOpusMultiStreamDecoder
+ * O CRI Atom do Super Mario RPG usa o decodificador Opus "multistream" do sistema (som com mais de 2 canais: vários
+ * fluxos Opus mono/estéreo empacotados juntos). No console a classe fala com um serviço de hardware; aqui ela é
+ * refeita sobre a libopus (opus_multistream_*), no mesmo molde do HardwareOpusDecoder logo acima.
+ *
+ * A classe tem funções virtuais, que o jogo chama pela tabela (vtable) do objeto, não por imports. O construtor
+ * (este sim um import) instala uma tabela nossa. Ordem das entradas, lida da tabela do sdk do jogador
+ * (_ZTVN2nn5codec30HardwareOpusMultiStreamDecoderE em sdk 0xcba138, relocações por símbolo; o ponteiro do objeto
+ * aponta para +0x10 dela):
+ *   +0x00 ~D2   +0x08 ~D0 (com delete)   +0x10 GetWorkBufferSize(rate, canais, fluxos, fluxosEstereo)
+ *   +0x18 IsInitialized   +0x20 Initialize(rate, canais, fluxos, fluxosEstereo, mapa, buffer, tamanho)
+ *   +0x28 Finalize   +0x30 GetSampleRate   +0x38 GetChannelCount   +0x40 GetTotalStreamCount
+ *   +0x48 GetStereoStreamCount   +0x50 Reset   +0x58 DecodeInterleaved(consumido, amostras, saída, bytes, entrada, bytes)
+ *
+ * HIPÓTESES (sem console para conferir): o pacote tem o mesmo cabeçalho de 8 bytes do decodificador simples
+ * (tamanho em big-endian + 4 bytes); os campos do objeto depois do ponteiro da tabela são nossos.
+ * Sem libopus-0.dll (WT_OPUS_DLL) o decodificador "funciona" entregando silêncio, e o log avisa. */
+#define MS_SLOTS 12
+#define MS_STATE 0x08
+#define MS_RATE 0x10
+#define MS_CHANNELS 0x14
+#define MS_TOTAL 0x18
+#define MS_STEREO 0x1c
+static uint64_t g_ms_vtable[MS_SLOTS];
+static char g_ms_names[MS_SLOTS][56];
+static int g_ms_tried;
+static int (*p_ms_get_size)(int streams, int coupled);
+static int (*p_ms_init)(void *st, int rate, int channels, int streams, int coupled, const unsigned char *mapping);
+static int (*p_ms_decode)(void *st, const unsigned char *data, int len, int16_t *pcm, int frame_size, int fec);
+static void ms_load(void) {
+    opus_load();
+    if (g_ms_tried) return;
+    g_ms_tried = 1;
+    if (!g_opus_dll) return;
+    p_ms_get_size = (int (*)(int, int))GetProcAddress(g_opus_dll, "opus_multistream_decoder_get_size");
+    p_ms_init = (int (*)(void *, int, int, int, int, const unsigned char *))GetProcAddress(g_opus_dll, "opus_multistream_decoder_init");
+    p_ms_decode = (int (*)(void *, const unsigned char *, int, int16_t *, int, int))GetProcAddress(g_opus_dll, "opus_multistream_decode");
+    if (!p_ms_get_size || !p_ms_init || !p_ms_decode) p_ms_get_size = NULL;
+}
+static uint64_t ms_work_size(int total, int stereo) {
+    ms_load();
+    size_t size = p_ms_get_size && total > 0 ? (size_t)p_ms_get_size(total, stereo) : 0;
+    return (size + 0x1fff) & ~(size_t)0xfff;         /* nunca 0: o jogo aloca esse tamanho e passa o bloco a Initialize */
+}
+static void ms_destructor(Ctx *c) { wr64(A0 + MS_STATE, 0); }
+static void ms_deleting_destructor(Ctx *c) {
+    uint64_t self = A0, del = 0;
+    wr64(self + MS_STATE, 0);
+    for (int i = 0; i < dyn_sym_count && !del; i++)
+        if (dyn_syms[i].defined && strcmp(dyn_syms[i].name, "_ZdlPv") == 0) del = GUEST_BASE + dyn_syms[i].value;
+    if (!del) guest_trap("HardwareOpusMultiStreamDecoder deleting destructor: the game's operator delete was not found", c->x[30] - 4);
+    c->x[0] = self;
+    call_guest(c, del);
+}
+static void ms_GetWorkBufferSize(Ctx *c) { RET(ms_work_size((int)A3, (int)c->x[4])); }      /* (this, rate, canais, fluxos, estereo) */
+static void ms_IsInitialized(Ctx *c) { RET(rd32(A0 + MS_RATE) != 0); }
+static void ms_Initialize(Ctx *c) {                   /* (this, rate, canais, fluxos, estereo, const uint8_t *mapa, void *buffer, size_t tamanho) -> 0 ok */
+    uint64_t self = A0, mapping = c->x[5], buffer = c->x[6], size = c->x[7];
+    int rate = (int)A1, channels = (int)A2, total = (int)A3, stereo = (int)c->x[4], ok = 0;
+    ms_load();
+    wr32(self + MS_RATE, (uint32_t)rate); wr32(self + MS_CHANNELS, (uint32_t)channels);
+    wr32(self + MS_TOTAL, (uint32_t)total); wr32(self + MS_STEREO, (uint32_t)stereo);
+    wr64(self + MS_STATE, 0);
+    if (p_ms_get_size && buffer && mapping && (size_t)p_ms_get_size(total, stereo) <= size) {
+        ok = p_ms_init((void *)(uintptr_t)buffer, rate, channels, total, stereo, (const unsigned char *)(uintptr_t)mapping) == 0;
+        if (ok) wr64(self + MS_STATE, buffer);
+    }
+    printf("nn::codec: HardwareOpusMultiStreamDecoder::Initialize(%d Hz, %d canais, %d fluxos, %d estereo): %s\n", rate, channels, total, stereo,
+           ok ? "libopus pronta" : "sem decodificador (falta libopus-0.dll?): a saida sera silencio");
+    RET(0);
+}
+static void ms_Finalize(Ctx *c) { wr64(A0 + MS_STATE, 0); wr32(A0 + MS_RATE, 0); }
+static void ms_GetSampleRate(Ctx *c) { RET(rd32(A0 + MS_RATE)); }
+static void ms_GetChannelCount(Ctx *c) { RET(rd32(A0 + MS_CHANNELS)); }
+static void ms_GetTotalStreamCount(Ctx *c) { RET(rd32(A0 + MS_TOTAL)); }
+static void ms_GetStereoStreamCount(Ctx *c) { RET(rd32(A0 + MS_STEREO)); }
+static void ms_Reset(Ctx *c) { (void)c; }             /* atalho: o histórico do decodificador não é zerado (só importa num salto de posição) */
+static void ms_DecodeInterleaved(Ctx *c) {            /* (this, size_t *consumido, int *amostras, int16_t *saida, size_t bytes, const void *entrada, size_t bytes) */
+    uint64_t self = A0, in = c->x[5], in_size = c->x[6];
+    int16_t *out = (int16_t *)(uintptr_t)A3;
+    int channels = (int)rd32(self + MS_CHANNELS), rate = (int)rd32(self + MS_RATE);
+    if (channels < 1) channels = 2;
+    int room = (int)(c->x[4] / (2u * (unsigned)channels));
+    if (in_size < OPUS_HEADER) { RET(6); return; }
+    uint32_t len = be32(in);
+    if ((uint64_t)len + OPUS_HEADER > in_size) { RET(6); return; }
+    void *st = (void *)(uintptr_t)rd64(self + MS_STATE);
+    int frames;
+    if (st) {
+        frames = p_ms_decode(st, (const unsigned char *)(uintptr_t)(in + OPUS_HEADER), (int)len, out, room > OPUS_MAX_FRAMES ? OPUS_MAX_FRAMES : room, 0);
+        if (frames < 0) { RET(6); return; }
+    } else {
+        frames = rate / 50;                           /* um pacote de 20 ms de silêncio */
+        if (frames > room) frames = room;
+        memset(out, 0, (size_t)frames * 2 * (unsigned)channels);
+    }
+    wr64(A1, (uint64_t)len + OPUS_HEADER);
+    wr32(A2, (uint32_t)frames);
+    RET(0);
+}
+static void ms_constructor(Ctx *c) {                  /* HardwareOpusMultiStreamDecoder(int option) */
+    static const struct { ImportFn fn; const char *name; } slots[MS_SLOTS] = {
+        {ms_destructor, "destructor"}, {ms_deleting_destructor, "deleting destructor"}, {ms_GetWorkBufferSize, "GetWorkBufferSize"},
+        {ms_IsInitialized, "IsInitialized"}, {ms_Initialize, "Initialize"}, {ms_Finalize, "Finalize"}, {ms_GetSampleRate, "GetSampleRate"},
+        {ms_GetChannelCount, "GetChannelCount"}, {ms_GetTotalStreamCount, "GetTotalStreamCount"},
+        {ms_GetStereoStreamCount, "GetStereoStreamCount"}, {ms_Reset, "Reset"}, {ms_DecodeInterleaved, "DecodeInterleaved"},
+    };
+    EnterCriticalSection(&g_lock);
+    if (!g_ms_vtable[0])
+        for (int i = 0; i < MS_SLOTS; i++) {
+            snprintf(g_ms_names[i], sizeof g_ms_names[i], "HardwareOpusMultiStreamDecoder::%s", slots[i].name);
+            g_ms_vtable[i] = hostfn_address(g_ms_names[i], slots[i].fn);
+        }
+    LeaveCriticalSection(&g_lock);
+    wr64(A0 + OBJ_VTABLE, (uint64_t)(uintptr_t)g_ms_vtable);
+    wr64(A0 + MS_STATE, 0);
+    wr64(A0 + MS_RATE, 0);
+    wr64(A0 + MS_TOTAL, 0);
+}
+/* size_t GetHardwareOpusMultiStreamDecoderWorkBufferSize(rate, canais, fluxos, fluxosEstereo, opção) — função livre */
+static void ms_FreeWorkBufferSize(Ctx *c) { RET(ms_work_size((int)A2, (int)A3)); }
+/* nn::TimeSpan GetHardwareOpusMultiStreamDecoderProcessingTime(const Type *): tempo gasto no último pacote; não medimos */
+static void ms_ProcessingTime(Ctx *c) { RET(0); }
+
 /* ---------------------------------------------------------------- registration */
 #define AU(n) "_ZN2nn5audio" n
 static const ImportDef audio_imports[] = {
@@ -822,6 +946,9 @@ static const ImportDef audio_imports[] = {
     {AU("19ListAudioDeviceNameEPNS0_15AudioDeviceNameEi"), audio_ListAudioDeviceName},    /* [Recomps#1] */
     {AU("26SetAudioDeviceOutputVolumeEPKNS0_15AudioDeviceNameEf"), audio_SetAudioDeviceOutputVolume},
     {"_ZN2nn5codec19HardwareOpusDecoderC1Ei", opus_constructor},
+    {"_ZN2nn5codec30HardwareOpusMultiStreamDecoderC1Ei", ms_constructor}, {"_ZN2nn5codec30HardwareOpusMultiStreamDecoderD1Ev", ms_destructor},      /* [stella] */
+    {"_ZN2nn5codec47GetHardwareOpusMultiStreamDecoderWorkBufferSizeEiiiii", ms_FreeWorkBufferSize},
+    {"_ZN2nn5codec47GetHardwareOpusMultiStreamDecoderProcessingTimeEPKNS0_34HardwareOpusMultiStreamDecoderTypeE", ms_ProcessingTime},
 };
 
 void register_audio_imports(void) {

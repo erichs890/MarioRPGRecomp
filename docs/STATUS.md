@@ -162,6 +162,9 @@ O que foi resolvido, na ordem em que o boot parou:
 | 13 | 14 imports sem handler (`TimedAcquireSemaphore` girando 2,9 M de vezes) | faltavam no runtime herdado | `TimedAcquireSemaphore`, `GetThreadCoreMask`, API C `nnos*` (repasse para o nome C++), `nnsslInitialize`, `nn::vi::GetDisplayVsyncEvent` |
 | 14 | objeto vivo liberado pelo GC (`HOST EXCEPTION` lendo `0x56a` em código C#) | o GC da Unity lê a pilha e o id da thread direto da `nn::os::ThreadType` (`+0x50` base, `+0x58` tamanho, `+0x1b0` id; `main 0x11082ec`, `0x1108064`); o runtime herdado não preenchia esses campos, então o id 0 = "sem thread" e nenhuma pilha era varrida | `os_thread_publish()` preenche os campos; `SuspendThread` / `ResumeThread` / `GetThreadSuspendCount` / `GetThreadContext` implementados com **pontos seguros** (a thread só para ao sair de um handler, quando o `Ctx` está completo) |
 | 15 | `stat`, `nn::diag::GetBacktrace`, `nn::oe::GetProgramTotalActiveTime` sem handler → exceção C# e leitura de nulo | faltavam | `stat` sobre os handlers de `nn::fs`; backtrace seguindo a cadeia de `x29`; relógio |
+| 16 | `setjmp: call site is not the ... pattern this port can run` (`main 0xfa29c0`) | o `setjmp` herdado só aceita o formato de chamada do Lua no Smash; o nosso jogo tem 17 chamadas de vários formatos | o lifter troca cada `bl setjmp` do main pela macro `STELLA_SETJMP` (`runtime/rt_stella.h`): o `setjmp` do PC roda dentro da própria função traduzida; `longjmp` genérico; `lift` + `compile` de novo (8m18s) |
+| 17 | asserts do CRI Atom ao abrir o áudio (`crinc_voice_switch.cpp:411/412`) | o CRI pede 6 canais e confere canais e taxa; a forma de `OpenDefaultAudioOut` com evento e alguns getters não tinham handler | 6 canais concedidos (mistura para estéreo no host, que já existia), `GetAudioOutSampleRate` e afins |
+| 18 | leitura de nulo depois de `HardwareOpusMultiStreamDecoder` sem handler | o CRI usa o decodificador Opus multistream do sistema | classe refeita sobre a libopus, com a tabela virtual na ordem lida do sdk do jogador (`sdk 0xcba138`); sem `libopus-0.dll` entrega silêncio |
 
 **Instruções acrescentadas ao lifter** (decodificação conferida contra o desmontador do LLVM; semântica testada em `tests/test_rt_stella.c`):
 
@@ -181,46 +184,47 @@ dados do cabeçalho. Limite do teste: `tools/lifter-check` (comparação contra 
 `bindgen` pede `libclang.dll`, que o llvm-mingw não traz. Os helpers foram testados só com valores calculados à mão.
 
 
-**Onde está parado agora — o laço principal roda; faltam `setjmp` e shaders**
 
-Com o GC ligado (sem nenhuma opção de diagnóstico) o jogo: inicializa o IL2CPP, roda C#, faz coletas com parada do
-mundo (trace: `SuspendThread` → `GetThreadContext` → `ResumeThread`, nunca caiu no plano B), lê as próprias tabelas
-(`stat(rom:/Data/StreamingAssets/data_tbl/command_menu.tbl) -> arquivo`), abre o catálogo de Addressables
-(`aa/catalog.json`), consulta controle e tela de toque a cada quadro e envia comandos de desenho.
+**Onde está parado agora — o jogo roda continuamente, sem imagem**
 
-Renderizador Vulkan (padrão) — para no primeiro draw:
+Com `tools/run.sh 40 WT_RENDERER=gl` o jogo roda os 40 s inteiros e termina normalmente (`exit=0`):
 ```
-nvn_vk: program #12 fragment stage: machine code not translated: instruction TEX (b) (deba0040a0670001) at word 13
-nvn_vk: NOT IMPLEMENTED in the Vulkan back end: a draw whose vertex, fragment or tessellation stage could not be translated
+display: 2297 frames presented                     (60,0 fps estáveis depois da carga inicial)
+nn::audio: 48000 Hz, 6 channels granted; 3867 buffers appended, 3864 released, 0 refused; underruns 0
+fs open "rom:/Data/StreamingAssets/aa/Switch/d_assets_/map-m-m01-out.bundle" -> ok     (e dezenas de outros bundles)
+movie: Decoder created (type 3 = VP9, output format 3, mode 2, 23)
+nvn_gl: frames 1800..2100: 60.0 fps, 0 draws and 0 dispatches per frame
 ```
-Renderizador OpenGL herdado (`tools/run.sh 30 WT_RENDERER=gl`) — pula os draws sem shader e segue:
-```
-nvn_gl: frame 1: 0 draws (3 skipped), 4 clears      ...      display: 13 frames presented
-setjmp: call site is not the `cbnz w0; mov x0,x19; mov x1,x21; blr x20` pattern this port can run (guest caller 0x7100fa29c0)
-```
-Ou seja: 13 quadros apresentados, mas **vazios** (só limpezas de tela) — ainda não conta como marco 5.
+Ou seja: laço principal, coletas de lixo, leitura de assets, entrada e saída de áudio funcionam por 40 s sem falha;
+mas **nenhum draw é executado** (todos pulados por falta de shader) e o vídeo de abertura não anda.
 
-Pendências, em ordem de bloqueio:
-- **`setjmp` / `longjmp`** de verdade: o runtime herdado só aceita um formato de chamada (o do Lua no Smash); o
-  nosso jogo chama `setjmp` em `main 0xfa29c0` (hipótese: decodificador de imagem, libpng/libjpeg) com outro formato.
-- **Shaders**: o tradutor Maxwell→GLSL não conhece `TEX (b)` e `TXQ (b)` (as formas "bindless", com o handle da
-  textura vindo de um constant buffer) nem "texture handle at constant buffer word 72" (compute). Dos 51 programas
-  recebidos, 2 estágios traduziram.
-- **Entrada**: `nn::hid::GetNpadStates(NpadFullKeyState*, int, const uint&)` e `GetTouchScreenStates<16>` sem handler
-  (chamados todo quadro; hoje devolvem 0 estados).
-- **NVN**: `nvnCommandBufferSetControlMemoryCallbackEnabled` e `nvnCommandBufferSetProvokingVertexMode` sem
-  implementação (obtidos, ainda não chamados).
-- `FreeAddressRegion` recebe o endereço alinhado, não a base da reserva: o `VirtualFree` falha em silêncio.
+O que bloqueia a imagem e o avanço, em ordem:
+1. **Shaders** — 105 programas recebidos como código de máquina Maxwell, 4 estágios traduzidos. O tradutor para
+   em `TEX (b)` / `TXQ (b)` (textura "bindless": o handle vem de um constant buffer). Com o Vulkan (padrão) o
+   runtime para no primeiro draw; com `WT_RENDERER=gl` ele pula o draw e segue.
+2. **Vídeo de abertura** — `movie::CreateVp9DecoderConfigurationData` sem handler, chamado 46 543 vezes em 40 s (o
+   jogo fica tentando). O vídeo é **VP9** (o runtime herdado decodifica H.264 via FFmpeg e avisa
+   `output format 3 requested, only 4 (NV12) is produced`). Corrige a hipótese H2 do início: não é H.264.
+3. **Imports sem handler já chamados** (11): `nn::time::ToPosixTime`, `std::chrono::system_clock::now`,
+   `nn::os::InitializeTimerEvent` / `StartPeriodicTimerEvent` / `WaitTimerEvent`, vibração (`VibrationMixer::SetMixMode`,
+   `VibrationNodeConnection::Connect`, `VibrationNode::Update`, `VibrationPlayer::Stop`, `ParseVibrationFile`).
+   O `WaitTimerEvent` sem handler faz uma thread girar em falso (2,7 bilhões de chamadas de import em 40 s).
+4. **Áudio sem som**: `0 s with sound` — os buffers chegam, mas zerados; falta a libopus (`nn::codec: libopus NOT FOUND`)
+   e/ou o jogo ainda não tocou nada. O AudioRenderer (34 imports) ainda não foi alcançado.
+5. **NVN**: `nvnCommandBufferSetControlMemoryCallbackEnabled` e `nvnCommandBufferSetProvokingVertexMode`.
+6. `FreeAddressRegion` recebe o endereço alinhado, não a base da reserva: o `VirtualFree` falha em silêncio.
 
 Limites conhecidos do suporte ao GC (comentados em `runtime/os_threads.c`):
 - uma thread que fique ~100 ms sem chamar nenhum import é congelada pelo Windows (plano B) e o `Ctx` pode estar
   atrasado; o log avisa (`[stella] GC: thread ... parada fora de um ponto seguro`). Não aconteceu até aqui;
 - depois de uma exceção C++ a thread pode constar como "segura" até o import seguinte;
 - o layout de `ThreadContextInfo` além dos campos que o GC lê é hipótese.
+Limite do `setjmp`: os registros são por thread e limpos pela posição da pilha; trocas de fibra entre o `setjmp` e
+o `longjmp` não foram testadas.
 
 Ferramentas de depuração e análise (`[stella]`):
 - `tools/disasm.py`: desmonta um trecho do `main` com o nome dos imports em cada chamada, e lista quem chama um import
-  (`--callers`). Foi assim que o código de parada do mundo do GC foi achado;
+  (`--callers`);
 - numa violação de acesso, o relatório diz de quem é a memória (região e, se for o heap do host, o bloco mais próximo);
 - `WT_CRASH_DUMP="21:4,@7103a9e8c8:2"`: despeja N palavras a partir de `xR` ou de um endereço absoluto;
 - `WT_TRACE_RET=lo:hi` (hex): lista os imports que devolvem endereço na faixa;
@@ -263,9 +267,11 @@ Nada foi compilado ainda (marco 2 continua aberto).
 
 ## Próximos 3 passos
 
-1. `setjmp` / `longjmp` genéricos no runtime (salvar `x19..x30`, `sp`, `d8..d15` e desfazer a pilha do host até o
-   ponto do `setjmp`), começando por entender o chamador em `main 0xfa29c0` com `tools/disasm.py`.
-2. Tradutor de shaders: `TEX (b)` / `TXQ (b)` (texturas "bindless") — é o que separa do primeiro quadro com imagem
-   (marco 5). Junto: `GetNpadStates` / `GetTouchScreenStates` e as 2 funções NVN.
-3. Capítulos 4 (lifter: instruções NEON, preempção de símbolos) e 5 (HLE: `memalign`, GC e pontos seguros) — o
-   material está todo nesta página e continua devendo. Tornar o `lifter-check` utilizável (precisa de `libclang.dll`).
+1. **Tradutor de shaders**: `TEX (b)` / `TXQ (b)` (texturas "bindless") e o caso do compute shader — é o que separa
+   do primeiro quadro com imagem (marco 5). Começar entendendo como o runtime herdado trata `TEX` normal
+   (`runtime/nvn_*` / tradutor Maxwell→GLSL) e o que muda na forma `(b)`.
+2. Os 11 imports já chamados sem handler (relógio, `TimerEvent`, vibração) e o vídeo de abertura
+   (`CreateVp9DecoderConfigurationData`, saída no formato 3, VP9 via FFmpeg).
+3. Capítulos 4 (lifter: instruções NEON, preempção de símbolos, `setjmp`) e 5 (HLE: `memalign`, GC e pontos
+   seguros) — o material está todo nesta página e continua devendo. Tornar o `lifter-check` utilizável
+   (precisa de `libclang.dll`); decidir se instala a libopus.

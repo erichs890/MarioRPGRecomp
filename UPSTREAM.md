@@ -136,3 +136,17 @@ Alterações em arquivos copiados (marcadas `[stella]`):
 - `runtime/boot.c`: `os_main_thread_publish()` depois de criar a pilha principal.
 - `runtime/stella_imports.c` (próprio): `stat`, `nn::diag::GetBacktrace`, `nn::oe::GetProgramTotalActiveTime`.
 - Arquivo novo (próprio): `tools/disasm.py`.
+
+### 2026-11-28 — `setjmp` genérico, entrada, áudio do CRI
+
+- `tools/wtbuild/src/lifter/eh.rs`: `setjmp_stubs()`; uma chamada ao stub da PLT de `setjmp` vira `STELLA_SETJMP(c);`.
+- `runtime/rt_stella.h` (próprio): `StellaJmp` e a macro; `runtime/stella_imports.c` (próprio): registros por
+  thread, `stella_jmp_landed`, `longjmp`.
+- `runtime/game_shim.c`, `runtime/gamedll.c`: dois ponteiros a mais em `GameHost` (as funções de `setjmp`
+  atravessam a fronteira game.dll → runtime) e `#include "rt_ext.h"`.
+- `runtime/nnhid.c`: `GetNpadStates` (5 estilos) e `GetTouchScreenStates<16>`.
+- `runtime/nnaudio.c`: nome da forma com evento de `OpenDefaultAudioOut`; 6 canais concedidos por padrão quando
+  pedidos (`WT_AUDIO_CHANNELS=2` volta ao herdado); `GetAudioOutSampleRate`, `GetAudioOutSampleFormat`,
+  `GetSampleByteSize`, `GetAudioOutBufferDataSize`, `GetActiveAudioDeviceChannelCountForOutput`;
+  `nn::codec::HardwareOpusMultiStreamDecoder` (bloco `[stella]`).
+- `runtime/os_threads.c`: `GetThreadNamePointer`.
