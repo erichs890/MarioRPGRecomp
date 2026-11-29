@@ -32,6 +32,9 @@ typedef struct {
     char *s; size_t len, cap;                 /* body being emitted */
     int fail; char why[200], failop[40];
     uint32_t cbufs, in_attr, out_attr, tex_units, clip_out, ssbos;
+    /* [stella] formas (b): bl = a instrucao atual tem o handle em registrador; bl_unit = a unidade que sep_unit achou */
+    int bl, bl_unit, nsep;
+    uint8_t sep_tex[32], sep_smp[32];
     uint8_t regs[256], preds[8], in_comp[32], in_mode[32];
     int uses_gmem, uses_gstore, uses_cc, uses_layer_out, uses_vp_out, uses_psize, uses_lmem, insns, blocks, any_jump, uses_alpha, alpha_elided, ifc;
     uint8_t *reach, *leader;
@@ -319,6 +322,12 @@ static const char *patch_attr(Mx *e, unsigned p, int write) {
 
 /* ---------------------------------------------------------------- textures */
 static int tex_unit(Mx *e, uint64_t i) {
+    if (e->bl) {                             /* [stella] forma (b): a unidade ja foi achada por sep_unit */
+        e->cbufs |= 4;
+        e->tex_units |= 1u << e->bl_unit;
+        return e->bl_unit;
+    }
+    if (e->nsep) { fail(e, "texture handle", "a stage that mixes bound and separate texture handles"); return -1; }
     unsigned off = MXB(i, 36, 13);
     if (off < 8 || (off & 1) || (off - 8) / 2 >= 32) { fail(e, "texture handle", "texture handle at constant buffer word %u", off); return -1; }
     e->cbufs |= 4;
@@ -422,10 +431,15 @@ static const char *tv_decl(int is_int, int sint) { return is_int ? (sint ? "ivec
 
 /* TEX (bound): coords at Ra, then [lod/bias] [offset] [dref] from Rb */
 static void op_tex(Mx *e, uint64_t i) {
-    unsigned t = MXB(i, 28, 3), mask = MXB(i, 31, 4), dc = MXB(i, 50, 1), aoffi = MXB(i, 54, 1), blod = MXB(i, 55, 3), meta = MXB(i, 20, 8);
+    /* [stella] TEX (b): o registrador dos bits 20..27 traz o handle (os operandos extras comecam no seguinte) e os
+     * campos aoffi / modo de LOD / LOD clamp ficam nos bits 36, 37..39 e 40 (onde a forma comum guarda o deslocamento
+     * do handle), como no recompilador de shaders do suyu (texture_fetch.cpp). */
+    int bl = e->bl;
+    unsigned t = MXB(i, 28, 3), mask = MXB(i, 31, 4), dc = MXB(i, 50, 1), aoffi = bl ? MXB(i, 36, 1) : MXB(i, 54, 1),
+             blod = bl ? MXB(i, 37, 3) : MXB(i, 55, 3), meta = MXB(i, 20, 8) + (unsigned)bl;
     int unit = tex_unit(e, i), dim;
     if (unit < 0) return;
-    if (MXB(i, 58, 1)) { fail(e, "TEX.LC", "TEX with LOD clamp"); return; }
+    if (bl ? MXB(i, 40, 1) : MXB(i, 58, 1)) { fail(e, "TEX.LC", "TEX with LOD clamp"); return; }
     if (blod == 4 || blod == 5 || !k_tex_base[t]) { fail(e, "TEX", "TEX type %u lod mode %u", t, blod); return; }
     const char *coords = tex_coords(e, t, MXB(i, 8, 8), &dim), *lod = NULL, *off = NULL, *dref = NULL;
     if (blod >= 2) lod = FR(e, meta++);
@@ -670,8 +684,10 @@ static void op_txq(Mx *e, uint64_t i) {
     if (unit < 0) return;
     if (mode != 1) { fail(e, "TXQ", "TXQ mode %u", mode); return; }
     unsigned w = 96 + 4 * (unsigned)unit;
+    /* [stella] TXQ (b): o handle esta no registrador dos bits 8..15 e o nivel no registrador seguinte (HIPOTESE,
+     * pela forma do suyu; nos nossos shaders o registrador seguinte recebe 0 logo antes) */
     emit(e, "uint lq = %s; uint lv = c2[%uu]; uvec4 tq = uvec4(c2[%uu] == 0u ? 0u : max(c2[%uu] >> lq, 1u), c2[%uu] == 0u ? 0u : max(c2[%uu] >> lq, 1u),"
-            " (lv >> 16) != 0u ? max(c2[%uu] >> lq, 1u) : c2[%uu], lv & 0xffffu);", A8, w + 3, w, w, w + 1, w + 1, w + 2, w + 2);
+            " (lv >> 16) != 0u ? max(c2[%uu] >> lq, 1u) : c2[%uu], lv & 0xffffu);", e->bl ? X(e, MXB(i, 8, 8) + 1) : A8, w + 3, w, w, w + 1, w + 1, w + 2, w + 2);
     for (unsigned k = 0; k < 4; k++) {
         if (!(mask >> k & 1)) continue;
         if (r != 255) emit(e, " %s = tq[%u];", D(e, r), k);
@@ -708,6 +724,87 @@ static const char *img_qualifier(uint16_t fmt, int *cls) {
     if (cls) *cls = 0;
     for (size_t k = 0; k < sizeof t / sizeof t[0]; k++) if (t[k].gl == fmt) { if (cls) *cls = t[k].cls; return t[k].q; }
     return NULL;
+}
+
+
+/* ---------------------------------------------------------------- [stella] texturas com handle em registrador
+ * As formas "(b)" (bindless) das instruções de textura recebem o handle num registrador, em vez de um deslocamento
+ * fixo no constant buffer 2. Os shaders do Super Mario RPG (Unity, com texturas e samplers SEPARADOS da NVN)
+ * montam esse registrador sempre do mesmo jeito, pouco antes de usar:
+ *
+ *     MOV  rT, c2[90 + 2k]            ; handle da textura separada k   (bit 32 ligado + id da textura)
+ *     LOP.OR rH, rT, c2[346 + 2j]     ; junta o handle do sampler separado j   (id do sampler << 20)
+ *     TEX (b) ..., rH                 ; amostra
+ *
+ * (Evidência: despejos com WT_SHADERDUMP lidos com tools/mxdis.py; o único bind de textura do programa #12 é
+ * BindSeparateTexture(índice 0) e o shader lê c2[90]. As bases 90 e 346 são HIPÓTESE apoiada só nesses despejos:
+ * 128 texturas de 2 palavras a partir de 90, depois os samplers.)
+ *
+ * Em vez de emular a conta, reconhecemos o padrão: achamos a última instrução que escreve o registrador do handle
+ * e dela tiramos o par (k, j). Cada par diferente vira uma "unidade" do texto gerado (0, 1, 2...), e o back end
+ * preenche a tabela de handles dessa unidade juntando a textura k com o sampler j ligados no momento do draw.
+ * Limite: a busca anda para trás em ordem de código, sem seguir desvios (como handle_slot, mais abaixo). */
+#define SEP_TEX_WORD0 90u
+#define SEP_SMP_WORD0 346u
+#define SEP_COUNT 128u
+static int decode(uint64_t insn);
+/* última instrução antes de `pc` (em ordem de código) cujo registrador de destino é `reg`; 0 = nenhuma */
+static unsigned last_writer(Mx *e, unsigned pc, unsigned reg) {
+    for (unsigned k = pc - 1; k >= 1 && k < pc; k--) {
+        if (k % 4 == 0) continue;                                  /* palavras de scheduling */
+        uint64_t j = *(const uint64_t *)(e->base + (size_t)k * 8);
+        int o = decode(j);
+        if (o < 0 || MXB(j, 0, 8) != reg) continue;
+        const char *nm = mx_op_name[o];
+        if (!strncmp(nm, "ST", 2) || strstr(nm, "SETP") || o == MXOP_SUST || o == MXOP_RED || o == MXOP_BRA || o == MXOP_EXIT || o == MXOP_KIL ||
+            o == MXOP_SYNC || o == MXOP_BRK || o == MXOP_CONT || o == MXOP_SSY || o == MXOP_PBK || o == MXOP_PCNT || o == MXOP_NOP || o == MXOP_BAR ||
+            o == MXOP_MEMBAR || o == MXOP_DEPBAR) continue;        /* nessas, os bits 0..7 não são registrador de destino */
+        return k;
+    }
+    return 0;
+}
+/* palavra de c2 lida por um MOV (cbuf) na instrução k, ou -1 */
+static int c2_word_of_mov(Mx *e, unsigned k) {
+    if (!k) return -1;
+    uint64_t j = *(const uint64_t *)(e->base + (size_t)k * 8);
+    return decode(j) == MXOP_MOV_cbuf && MXB(j, 34, 5) == 2 ? (int)MXB(j, 20, 14) : -1;
+}
+/* Unidade do texto para o handle que está em `reg` na instrução `pc`; -1 (e a tradução falha) se o padrão não bate. */
+static int sep_unit(Mx *e, unsigned pc, unsigned reg, const char *opname) {
+    unsigned k = last_writer(e, pc, reg);
+    int w[2] = {-1, -1};
+    if (k) {
+        uint64_t j = *(const uint64_t *)(e->base + (size_t)k * 8);
+        int o = decode(j);
+        if (o == MXOP_MOV_cbuf) w[0] = c2_word_of_mov(e, k);
+        else if (o == MXOP_LOP_cbuf && MXB(j, 41, 2) == 1 && !MXB(j, 39, 2) && MXB(j, 34, 5) == 2) {       /* rH = rT | c2[...] */
+            w[0] = c2_word_of_mov(e, last_writer(e, k, MXB(j, 8, 8)));
+            w[1] = (int)MXB(j, 20, 14);
+        } else if (o == MXOP_LOP_reg && MXB(j, 41, 2) == 1 && !MXB(j, 39, 2)) {                              /* rH = rT | rS */
+            w[0] = c2_word_of_mov(e, last_writer(e, k, MXB(j, 8, 8)));
+            w[1] = c2_word_of_mov(e, last_writer(e, k, MXB(j, 20, 8)));
+            if (w[1] < 0) w[0] = -1;
+        }
+    }
+    int tex = -1, smp = 255;
+    for (int n = 0; n < 2; n++) {
+        if (w[n] < 0) continue;
+        unsigned x = (unsigned)w[n];
+        if (x >= SEP_TEX_WORD0 && x < SEP_TEX_WORD0 + 2 * SEP_COUNT && !((x - SEP_TEX_WORD0) & 1) && tex < 0) tex = (int)(x - SEP_TEX_WORD0) / 2;
+        else if (x >= SEP_SMP_WORD0 && x < SEP_SMP_WORD0 + 2 * SEP_COUNT && !((x - SEP_SMP_WORD0) & 1) && smp == 255) smp = (int)(x - SEP_SMP_WORD0) / 2;
+        else tex = -2;                                             /* palavra fora das duas tabelas */
+    }
+    if (w[0] < 0 || tex < 0) {
+        fail(e, opname, "%s at word %u: handle register r%u is not (separate texture | separate sampler) loaded from c2 (words %d, %d)", opname, pc, reg, w[0], w[1]);
+        return -1;
+    }
+    int u;
+    for (u = 0; u < e->nsep; u++) if (e->sep_tex[u] == tex && e->sep_smp[u] == smp) break;
+    if (u == e->nsep) {
+        if (e->nsep == 32) { fail(e, opname, "more than 32 (texture, sampler) pairs in one stage"); return -1; }
+        e->sep_tex[u] = (uint8_t)tex; e->sep_smp[u] = (uint8_t)smp; e->nsep++;
+    }
+    return u;
 }
 
 /* [witchtime] SULD / SUST with the image handle in a register: B3's shaders load that register from the bound image slot's
@@ -1537,6 +1634,14 @@ static void insn(Mx *e, unsigned pc, uint64_t i) {
 
     /* ---- textures */
     case MXOP_TEX: op_tex(e, i); break;
+    case MXOP_TEX_b: case MXOP_TXQ_b: {      /* [stella] handle em registrador: TEX nos bits 20..27, TXQ nos bits 8..15 */
+        int u = sep_unit(e, pc, op == MXOP_TEX_b ? MXB(i, 20, 8) : MXB(i, 8, 8), op == MXOP_TEX_b ? "TEX (b)" : "TXQ (b)");
+        if (u < 0) break;
+        e->bl = 1; e->bl_unit = u;
+        if (op == MXOP_TEX_b) op_tex(e, i); else op_txq(e, i);
+        e->bl = 0;
+        break;
+    }
     case MXOP_TEXS: op_texs(e, i); break;
     case MXOP_TLD: op_tld(e, i); break;
     case MXOP_TLDS: op_tlds(e, i); break;
@@ -2229,6 +2334,7 @@ int mx_translate(const MxIn *in, MxOut *out) {
         }
     out->glsl = res;
     out->cbufs = e->cbufs; out->in_attr = e->in_attr; out->out_attr = e->out_attr; out->tex_units = e->tex_units;
+    out->nsep = e->nsep; memcpy(out->sep_tex, e->sep_tex, sizeof out->sep_tex); memcpy(out->sep_smp, e->sep_smp, sizeof out->sep_smp);      /* [stella] */
     out->int_dep = in->stage == MX_VERTEX ? e->in_attr : e->tex_units;
     out->ssbos = e->ssbos; out->ssbo_written = e->uses_gstore ? e->ssbos : 0;
     out->images = e->images; out->images_read = e->images_read; out->images_written = e->images_written;

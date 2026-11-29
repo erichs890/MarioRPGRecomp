@@ -21,7 +21,7 @@ _Última atualização: 2026-11-28 (sessão 1, fim)_
 | 2 | `lift` + `compile` + `link` → executável | ✅ | 2026-11-28: `link: ok` — `build/game.dll` 202 MB (752 objetos), `build/witch-time-game.exe` 7,4 MB, `build/wt_glslang.dll` |
 | 3 | Chega em `nnMain` sem crash             | ✅ | 2026-11-28: log `[phase 2] 288 static constructors` → `[phase 3] nnMain` (`build/run.log`); `nnMain` roda centenas de chamadas antes de parar |
 | 4 | Unity inicializa                        | ✅ | 2026-11-28: com o GC ligado a engine inicializa, roda C# (exceções capturadas), faz coletas, lê as tabelas do jogo e o catálogo de Addressables e entra no laço principal (`build/run.log`) |
-| 5 | Primeiro frame via Vulkan               | — | |
+| 5 | Primeiro frame via Vulkan               | parcial | 2026-11-28: primeira imagem real (tela "Loading..." do jogo) pelo renderizador **OpenGL** herdado (`WT_RENDERER=gl`); o Vulkan ainda para no primeiro draw |
 | 6 | Logos / título com áudio                | — | |
 | 7 | Controle do Mario no mapa               | — | |
 | 8 | Batalha completa                        | — | |
@@ -165,6 +165,7 @@ O que foi resolvido, na ordem em que o boot parou:
 | 16 | `setjmp: call site is not the ... pattern this port can run` (`main 0xfa29c0`) | o `setjmp` herdado só aceita o formato de chamada do Lua no Smash; o nosso jogo tem 17 chamadas de vários formatos | o lifter troca cada `bl setjmp` do main pela macro `STELLA_SETJMP` (`runtime/rt_stella.h`): o `setjmp` do PC roda dentro da própria função traduzida; `longjmp` genérico; `lift` + `compile` de novo (8m18s) |
 | 17 | asserts do CRI Atom ao abrir o áudio (`crinc_voice_switch.cpp:411/412`) | o CRI pede 6 canais e confere canais e taxa; a forma de `OpenDefaultAudioOut` com evento e alguns getters não tinham handler | 6 canais concedidos (mistura para estéreo no host, que já existia), `GetAudioOutSampleRate` e afins |
 | 18 | leitura de nulo depois de `HardwareOpusMultiStreamDecoder` sem handler | o CRI usa o decodificador Opus multistream do sistema | classe refeita sobre a libopus, com a tabela virtual na ordem lida do sdk do jogador (`sdk 0xcba138`); sem `libopus-0.dll` entrega silêncio |
+| 19 | nenhum draw executado: `TEX (b)` / `TXQ (b)` não traduzidos | os shaders da Unity usam texturas e samplers **separados**: `MOV rT, c2[90+2k]` · `LOP.OR rH, rT, c2[346+2j]` · `TEX (b) ..., rH` (lido com `tools/mxdis.py`) | tradutor: `sep_unit` reconhece o padrão e cria uma unidade por par (textura k, sampler j); renderizador OpenGL: `BindSeparateTexture/Sampler` guardados à parte e a tabela de handles montada por programa (`sep_rebuild`) |
 
 **Instruções acrescentadas ao lifter** (decodificação conferida contra o desmontador do LLVM; semântica testada em `tests/test_rt_stella.c`):
 
@@ -185,34 +186,37 @@ dados do cabeçalho. Limite do teste: `tools/lifter-check` (comparação contra 
 
 
 
-**Onde está parado agora — o jogo roda continuamente, sem imagem**
 
-Com `tools/run.sh 40 WT_RENDERER=gl` o jogo roda os 40 s inteiros e termina normalmente (`exit=0`):
-```
-display: 2297 frames presented                     (60,0 fps estáveis depois da carga inicial)
-nn::audio: 48000 Hz, 6 channels granted; 3867 buffers appended, 3864 released, 0 refused; underruns 0
-fs open "rom:/Data/StreamingAssets/aa/Switch/d_assets_/map-m-m01-out.bundle" -> ok     (e dezenas de outros bundles)
-movie: Decoder created (type 3 = VP9, output format 3, mode 2, 23)
-nvn_gl: frames 1800..2100: 60.0 fps, 0 draws and 0 dispatches per frame
-```
-Ou seja: laço principal, coletas de lixo, leitura de assets, entrada e saída de áudio funcionam por 40 s sem falha;
-mas **nenhum draw é executado** (todos pulados por falta de shader) e o vídeo de abertura não anda.
+**Onde está parado agora — primeira imagem (OpenGL): a tela "Loading..." do jogo**
 
-O que bloqueia a imagem e o avanço, em ordem:
-1. **Shaders** — 105 programas recebidos como código de máquina Maxwell, 4 estágios traduzidos. O tradutor para
-   em `TEX (b)` / `TXQ (b)` (textura "bindless": o handle vem de um constant buffer). Com o Vulkan (padrão) o
-   runtime para no primeiro draw; com `WT_RENDERER=gl` ele pula o draw e segue.
-2. **Vídeo de abertura** — `movie::CreateVp9DecoderConfigurationData` sem handler, chamado 46 543 vezes em 40 s (o
-   jogo fica tentando). O vídeo é **VP9** (o runtime herdado decodifica H.264 via FFmpeg e avisa
-   `output format 3 requested, only 4 (NV12) is produced`). Corrige a hipótese H2 do início: não é H.264.
-3. **Imports sem handler já chamados** (11): `nn::time::ToPosixTime`, `std::chrono::system_clock::now`,
-   `nn::os::InitializeTimerEvent` / `StartPeriodicTimerEvent` / `WaitTimerEvent`, vibração (`VibrationMixer::SetMixMode`,
-   `VibrationNodeConnection::Connect`, `VibrationNode::Update`, `VibrationPlayer::Stop`, `ParseVibrationFile`).
-   O `WaitTimerEvent` sem handler faz uma thread girar em falso (2,7 bilhões de chamadas de import em 40 s).
-4. **Áudio sem som**: `0 s with sound` — os buffers chegam, mas zerados; falta a libopus (`nn::codec: libopus NOT FOUND`)
-   e/ou o jogo ainda não tocou nada. O AudioRenderer (34 imports) ainda não foi alcançado.
-5. **NVN**: `nvnCommandBufferSetControlMemoryCallbackEnabled` e `nvnCommandBufferSetProvokingVertexMode`.
-6. `FreeAddressRegion` recebe o endereço alinhado, não a base da reserva: o `VirtualFree` falha em silêncio.
+`tools/run.sh 14 WT_RENDERER=gl WT_SHOT=1 WT_SHOT_EVERY=60` grava `build/run/frame_<n>.bmp`. Os quadros 60 e 120
+mostram a tela de carregamento do jogo: fundo preto, o texto "Loading..." e o ícone animado no canto inferior
+direito, desenhados corretamente (3 draws por quadro, 0 pulados). Do quadro 180 em diante a tela fica preta: o jogo
+passa para o vídeo de abertura, que não é decodificado.
+
+Isso é o **renderizador OpenGL herdado**. O Vulkan (padrão, e o alvo do marco 5) ainda não trata os binds
+separados: `nvn_vk_draw.c` os ignora de propósito (`a[0] >= 6`) e para no primeiro draw sem shader.
+
+O que falta, em ordem:
+1. **Vídeo de abertura** — `movie::CreateVp9DecoderConfigurationData` sem handler (chamado sem parar); o vídeo é
+   **VP9** e o jogo pede saída no formato 3, o runtime herdado só produz NV12 (4). Corrige a hipótese H2: não é H.264.
+   Sem isso o jogo não sai da abertura.
+2. **Vulkan**: levar os pares separados para `nvn_vk_draw.c` (samplers nomeados no conjunto 1; a lista de pares
+   já sai do tradutor em `MxOut.nsep / sep_tex / sep_smp`).
+3. **Shaders restantes**: programa #35 (`TEX (b)` cujo registrador de handle não vem do padrão `MOV`/`LOP.OR`);
+   as outras formas `(b)` (`TLD`, `TLD4`, `TXD`, `TMML`) ainda falham com o próprio nome; compute com
+   "texture handle at constant buffer word 72"; texturas de formato inteiro por pares separados não são marcadas.
+4. **Imports sem handler já chamados** (11): `nn::time::ToPosixTime`, `std::chrono::system_clock::now`,
+   `nn::os::InitializeTimerEvent` / `StartPeriodicTimerEvent` / `WaitTimerEvent` (uma thread gira em falso),
+   vibração (`VibrationMixer::SetMixMode`, `VibrationNodeConnection::Connect`, `VibrationNode::Update`,
+   `VibrationPlayer::Stop`, `ParseVibrationFile`).
+5. **Áudio sem som**: os buffers chegam zerados; falta a libopus (`nn::codec: libopus NOT FOUND`) e/ou o jogo
+   ainda não tocou nada. O AudioRenderer (34 imports) ainda não foi alcançado.
+6. **NVN**: `nvnCommandBufferSetControlMemoryCallbackEnabled` e `nvnCommandBufferSetProvokingVertexMode`.
+7. `FreeAddressRegion` recebe o endereço alinhado, não a base da reserva: o `VirtualFree` falha em silêncio.
+
+Hipóteses desta etapa (sem console para conferir): as bases 90 e 346 das tabelas de textura e sampler separados em
+`c2` vêm só de dois shaders despejados; em `TXQ (b)` o handle está no registrador dos bits 8..15 e o nível no seguinte.
 
 Limites conhecidos do suporte ao GC (comentados em `runtime/os_threads.c`):
 - uma thread que fique ~100 ms sem chamar nenhum import é congelada pelo Windows (plano B) e o `Ctx` pode estar
@@ -223,8 +227,9 @@ Limite do `setjmp`: os registros são por thread e limpos pela posição da pilh
 o `longjmp` não foram testadas.
 
 Ferramentas de depuração e análise (`[stella]`):
-- `tools/disasm.py`: desmonta um trecho do `main` com o nome dos imports em cada chamada, e lista quem chama um import
-  (`--callers`);
+- `tools/disasm.py`: desmonta um trecho do `main` com o nome dos imports em cada chamada (`--callers` lista quem chama);
+- `tools/mxdis.py`: lista as instruções de um shader despejado com `WT_SHADERDUMP=<pasta>`;
+- `WT_SHOT=<n>` / `WT_SHOT_EVERY=<k>` (herdado): grava quadros apresentados em `build/run/frame_<n>.bmp`;
 - numa violação de acesso, o relatório diz de quem é a memória (região e, se for o heap do host, o bloco mais próximo);
 - `WT_CRASH_DUMP="21:4,@7103a9e8c8:2"`: despeja N palavras a partir de `xR` ou de um endereço absoluto;
 - `WT_TRACE_RET=lo:hi` (hex): lista os imports que devolvem endereço na faixa;
@@ -267,11 +272,9 @@ Nada foi compilado ainda (marco 2 continua aberto).
 
 ## Próximos 3 passos
 
-1. **Tradutor de shaders**: `TEX (b)` / `TXQ (b)` (texturas "bindless") e o caso do compute shader — é o que separa
-   do primeiro quadro com imagem (marco 5). Começar entendendo como o runtime herdado trata `TEX` normal
-   (`runtime/nvn_*` / tradutor Maxwell→GLSL) e o que muda na forma `(b)`.
-2. Os 11 imports já chamados sem handler (relógio, `TimerEvent`, vibração) e o vídeo de abertura
-   (`CreateVp9DecoderConfigurationData`, saída no formato 3, VP9 via FFmpeg).
-3. Capítulos 4 (lifter: instruções NEON, preempção de símbolos, `setjmp`) e 5 (HLE: `memalign`, GC e pontos
-   seguros) — o material está todo nesta página e continua devendo. Tornar o `lifter-check` utilizável
-   (precisa de `libclang.dll`); decidir se instala a libopus.
+1. **Vídeo de abertura**: `movie::CreateVp9DecoderConfigurationData` e a saída no formato 3 (VP9 via FFmpeg) —
+   sem isso o jogo não passa da abertura. Antes, ver com `tools/disasm.py --callers` o que o jogo faz com o resultado.
+2. **Pares separados no Vulkan** (`nvn_vk_draw.c`), para o primeiro quadro pelo renderizador padrão (marco 5), e os
+   shaders que ainda falham (programa #35, formas `TLD (b)` etc.).
+3. Os 11 imports sem handler (relógio, `TimerEvent`, vibração); capítulos 4 (lifter) e 5 (HLE), e agora um 6 (GPU:
+   NVN, shaders Maxwell, texturas separadas) — o material está nesta página e continua devendo.

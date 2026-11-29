@@ -1367,7 +1367,7 @@ static GLuint g_pipeline;
  * Shared GL programs are never deleted (a few thousand at most: the game has about 6,900 distinct stages). Per-draw state
  * of a program (the alpha-test uniform) is set at every draw that uses it, so sharing does not change what is drawn.
  * Entries are found by 64-bit hashes of the contents (plus length, stage and key compared exactly). */
-typedef struct ShEnt { uint64_t h; int stage, code_len; uint32_t key[4]; GLuint prog; uint32_t cbufs, ssbos, in_attr, tex_units, ssbo_written; int uses_alpha; struct ShEnt *next; } ShEnt;
+typedef struct ShEnt { uint64_t h; int stage, code_len; uint32_t key[4]; GLuint prog; uint32_t cbufs, ssbos, in_attr, tex_units, ssbo_written; int uses_alpha; struct ShEnt *next; int nsep; uint8_t sep_tex[32], sep_smp[32]; /* [stella] */ } ShEnt;
 typedef struct ShSrc { uint64_t h; size_t len; GLuint prog; struct ShSrc *next; char *text; } ShSrc;
 static ShSrc *g_prog_src[65536];                 /* P3 round 3: GL stage program -> its text record (pair programs) */
 static GLuint g_pair_cur;                        /* the linked pair program in use (glUseProgram), 0 = none */
@@ -2110,6 +2110,41 @@ static void prec_load(void) {                      /* render thread, once (shd_i
     { LARGE_INTEGER q; QueryPerformanceFrequency(&q); printf("nvn_gl: %lld programs known by their machine code (progs.txt)%c", (long long)g_pw_progs_known, 10); }
     { LARGE_INTEGER q; QueryPerformanceFrequency(&q); printf("nvn_gl: %lld listed shader pairs queued for the workers; %lld stage binaries loaded ahead in %.0f ms%c", (long long)g_prec_loaded, (long long)g_pre_n, (double)g_pre_ticks * 1000.0 / (double)q.QuadPart, 10); }
 }
+
+/* ================================================================== [stella] texturas e samplers separados
+ * O jogo liga texturas e samplers em tabelas SEPARADAS (nvnCommandBufferBindSeparateTexture / ...Sampler) e cada
+ * shader escolhe os pares que usa (mx_translate.c, sep_unit). O runtime herdado só conhecia "unidade = textura já
+ * com o seu sampler". Aqui:
+ *   - os binds separados vão para S.sep_tex / S.sep_smp (por estágio);
+ *   - cada estágio traduzido guarda a sua lista de pares (SepInfo, achada pelo ponteiro do estágio);
+ *   - antes de um draw, sep_rebuild() monta a tabela de handles (S.gl_tex) do estágio: a unidade u recebe a textura
+ *     sep_tex[u] com o sampler sep_smp[u], pelo mesmo resolve_handle que os binds comuns usam.
+ * Atalho consciente: texturas de formato inteiro não são marcadas (S.tex_int fica como está); um shader que
+ * amostre uma textura inteira por este caminho leria valores errados. */
+typedef struct SepInfo { const Stage *st; int n; uint8_t tex[32], smp[32]; struct SepInfo *next; } SepInfo;
+static SepInfo *g_sep[1024];
+static SRWLOCK g_sep_lock = SRWLOCK_INIT;
+static SepInfo *sep_of(const Stage *st, int create) {
+    unsigned b = (unsigned)(((uintptr_t)st >> 4) * 2654435761u) & 1023;
+    SepInfo *e;
+    AcquireSRWLockShared(&g_sep_lock);
+    for (e = g_sep[b]; e && e->st != st; e = e->next) {}
+    ReleaseSRWLockShared(&g_sep_lock);
+    if (e || !create) return e;
+    e = calloc(1, sizeof *e);
+    e->st = st;
+    AcquireSRWLockExclusive(&g_sep_lock);
+    e->next = g_sep[b]; g_sep[b] = e;
+    ReleaseSRWLockExclusive(&g_sep_lock);
+    return e;
+}
+static void sep_store(const Stage *st, int n, const uint8_t *tex, const uint8_t *smp) {
+    SepInfo *e = sep_of(st, n > 0);
+    if (!e) return;
+    e->n = n;
+    if (n > 0) { memcpy(e->tex, tex, 32); memcpy(e->smp, smp, 32); }
+}
+
 static int stage_glsl(Prog *p, int s, const uint32_t *key) {
     static int nfail, nlink;
     Stage *st = &p->st[s];
@@ -2138,6 +2173,7 @@ static int stage_glsl(Prog *p, int s, const uint32_t *key) {
                 st->glsl = e->prog; st->glsl_state = 1;
                 memcpy(st->glsl_key, key, sizeof st->glsl_key);
                 st->glsl_cbufs = e->cbufs; st->glsl_ssbos = e->ssbos; st->glsl_dep = e->in_attr; st->glsl_tex = e->tex_units; st->glsl_alpha = e->uses_alpha; st->glsl_ssbo_w = e->ssbo_written;
+                sep_store(st, e->nsep, e->sep_tex, e->sep_smp);      /* [stella] */
                 g_shc_hit++;
                 return 1;
             }
@@ -2201,11 +2237,13 @@ static int stage_glsl(Prog *p, int s, const uint32_t *key) {
     st->glsl_state = 1;
     memcpy(st->glsl_key, key, sizeof st->glsl_key);
     st->glsl_cbufs = out.cbufs; st->glsl_ssbos = out.ssbos; st->glsl_dep = out.in_attr; st->glsl_tex = out.tex_units; st->glsl_alpha = out.uses_alpha; st->glsl_ssbo_w = out.ssbo_written;
+    sep_store(st, out.nsep, out.sep_tex, out.sep_smp);      /* [stella] */
     if (out.ssbo_written) { static int nw; logf_limited(&nw, 5, "nvn_gl: program #%d %s stage writes storage buffers (mask 0x%x): results are not copied back to guest memory\n", p->serial, k_stage_name[s], out.ssbo_written); }
     if (!g_shc_off) {
         ShEnt *e = calloc(1, sizeof *e);
         e->h = h1; e->stage = s; e->code_len = st->code_len; memcpy(e->key, key, 16); e->prog = st->glsl;
         e->cbufs = out.cbufs; e->ssbos = out.ssbos; e->in_attr = out.in_attr; e->tex_units = out.tex_units; e->ssbo_written = out.ssbo_written; e->uses_alpha = out.uses_alpha;
+        e->nsep = out.nsep; memcpy(e->sep_tex, out.sep_tex, 32); memcpy(e->sep_smp, out.sep_smp, 32);      /* [stella] */
         e->next = g_shc[h1 & 4095]; g_shc[h1 & 4095] = e;
     }
     g_st.glsl_ok++;
@@ -2397,6 +2435,8 @@ static struct {
                                                      8 image handle slots (bytes 288..351, not read: images go to image units), then from byte 384
                                                      four words per unit: width, height, depth or layers, levels | is3d << 16 */
     uint32_t tex_int[6], tex_sint[6];             /* units holding integer formats (and which are signed) */
+    uint64_t sep_tex[6][128], sep_smp[6][128];    /* [stella] handles ligados por BindSeparateTexture / BindSeparateSampler */
+    int sep_dirty[6]; const Stage *sep_for[6];    /* [stella] a tabela gl_tex[s] foi montada para este estagio (sep_rebuild) */
     int tex_dirty[6]; size_t tex_off[6]; uint32_t tex_gen[6];
     uint32_t vattr[32]; int nattr;
     struct { uint32_t stride, divisor; } vstream[32];
@@ -2471,6 +2511,23 @@ static void set_targets(int n, const TargetRef *col, const TargetRef *depth) {
     S.fbo = fbo_get(&k);
     S.have_fbo = 1;
     glBindFramebuffer(GL_FRAMEBUFFER_, S.fbo);
+}
+
+
+/* [stella] monta a tabela de handles do estágio s para o programa atual, se ele usa pares separados */
+static void sep_rebuild(int s, const Stage *st) {
+    SepInfo *e = sep_of(st, 0);
+    if (!e || !e->n) return;
+    if (!S.sep_dirty[s] && S.sep_for[s] == st) return;
+    for (int u = 0; u < e->n; u++) {
+        uint64_t h = S.sep_tex[s][e->tex[u]];
+        uint32_t dims[4] = {1, 1, 1, 1};
+        int isint = 0;
+        if (h && e->smp[u] != 255) h |= S.sep_smp[s][e->smp[u]];
+        S.gl_tex[s][4 + u] = h ? resolve_handle(S.tpool, S.spool, h, dims, &isint) : g_dummy_handle;
+        memcpy(&S.gl_tex[s][48 + 2 * u], dims, 16);
+    }
+    S.sep_for[s] = st; S.sep_dirty[s] = 0; S.tex_dirty[s] = 1;
 }
 
 /* Everything a draw needs that is not plain GL state: programs, their buffers, texture handles, vertex streams. */
@@ -2592,7 +2649,7 @@ static int draw_prepare(void) {
             for (unsigned n = 1; n < 18; n++) {
                 Range r = {0, 0};
                 if (!(st->glsl_cbufs >> n & 1)) continue;
-                if (n == 2) { bind_handle_table(s, GL_SHADER_STORAGE_BUFFER_, (GLuint)s * 20 + n, 0); continue; }
+                if (n == 2) { sep_rebuild(s, st); bind_handle_table(s, GL_SHADER_STORAGE_BUFFER_, (GLuint)s * 20 + n, 0); continue; }
                 if (n == 1) { r.addr = (uint64_t)(uintptr_t)(st->code - 0x30 + st->ctl[4]); r.size = st->ctl[3]; } else r = S.ubo[s][n - 3];
                 if (r.addr && r.size) {
                     size_t off = arena_put(r.addr, r.size);
@@ -3228,6 +3285,12 @@ static void exec(const Cmd *m, int depth) {
     }
     case OP_TEXTURES: {
         int stage = (int)a[0] % 6, first = (int)a[1], count = (int)a[2];
+        if (a[0] >= 6) {                           /* [stella] a[0] = estagio + 6 (textura separada) ou + 12 (sampler separado): n55_sep_bind */
+            uint64_t *dst = a[0] >= 12 ? S.sep_smp[stage] : S.sep_tex[stage];
+            for (int i = 0; i < count && first + i < 128; i++) memcpy(&dst[first + i], blob + i * 8, 8);
+            S.sep_dirty[stage] = 1;
+            break;
+        }
         for (int i = 0; i < count && first + i < 32; i++) {
             uint64_t h;
             memcpy(&h, blob + i * 8, 8);
@@ -6396,8 +6459,28 @@ static void n55_images(Ctx *c) { NVN55_LOG(); cmd_images(c); }
 /* Separate textures / samplers (handles: texture id | 1 << 32, sampler id << 20, nvn_c5.c). A separate texture handle is a
  * combined handle with sampler 0, so it is bound as one. shortcut: separate sampler binds are dropped (the shader translation
  * combines a texture with the sampler of its own handle); upgrade when a shader samples a separately bound sampler. */
-static void n55_sep_texture(Ctx *c) { NVN55_LOG(); cmd_texture(c); }
-static void n55_sep_textures(Ctx *c) { NVN55_LOG(); cmd_textures(c); }
+/* [stella] os binds separados sao gravados como OP_TEXTURES com o tipo somado ao estagio (a[0] = estagio + 6 * tipo; tipo 1 =
+ * textura, 2 = sampler). O replay de cada back end separa pelo valor de a[0]; `% 6` continua dando o estagio. */
+static void n55_sep_bind(Ctx *c, int kind, int many) {
+    NVN55_LOG();
+    Cmd *m;
+    if (many) {                                   /* (cmdbuf, stage, first, count, handles) */
+        int n = (int)A3;
+        uint64_t src = A4;
+        m = rec(c, OP_TEXTURES, (size_t)n * 8);
+        if (src) memcpy(BLOB(m), P(src), (size_t)n * 8); else memset(BLOB(m), 0, (size_t)n * 8);
+    } else {                                      /* (cmdbuf, stage, index, handle) */
+        uint64_t h = A3;
+        m = rec(c, OP_TEXTURES, 8);
+        m->a[2] = 1;
+        memcpy(BLOB(m), &h, 8);
+    }
+    m->a[0] += 6ull * (unsigned)kind;
+}
+static void n55_sep_texture(Ctx *c) { n55_sep_bind(c, 1, 0); }
+static void n55_sep_textures(Ctx *c) { n55_sep_bind(c, 1, 1); }
+static void n55_sep_sampler(Ctx *c) { n55_sep_bind(c, 2, 0); }
+static void n55_sep_samplers(Ctx *c) { n55_sep_bind(c, 2, 1); }
 /* Transform feedback, program subroutines, checkpoints, subtile size, ZF32 z-cull compression, virtual pool mapping: logged
  * no-ops. shortcut: transform feedback captures nothing and its draw draws nothing; upgrade when a pass that renders with it
  * is found missing. MapVirtual answers success without mapping (sparse pools are not modelled). */
@@ -6564,8 +6647,8 @@ static const struct { const char *name; ImportFn fn; } k_nvn[] = {
     {"nvnCommandBufferBindUniformBuffersDeferred", n55_ubos}, {"nvnCommandBufferBindStorageBuffersDeferred", n55_ssbos},
     {"nvnCommandBufferBindTexturesDeferred", n55_textures}, {"nvnCommandBufferBindImagesDeferred", n55_images},
     {"nvnCommandBufferBindSeparateTexture", n55_sep_texture}, {"nvnCommandBufferBindSeparateTextures", n55_sep_textures},
-    {"nvnCommandBufferBindSeparateTexturesDeferred", n55_sep_textures}, {"nvnCommandBufferBindSeparateSampler", n55_nop},
-    {"nvnCommandBufferBindSeparateSamplers", n55_nop}, {"nvnCommandBufferBindSeparateSamplersDeferred", n55_nop},
+    {"nvnCommandBufferBindSeparateTexturesDeferred", n55_sep_textures}, {"nvnCommandBufferBindSeparateSampler", n55_sep_sampler},
+    {"nvnCommandBufferBindSeparateSamplers", n55_sep_samplers}, {"nvnCommandBufferBindSeparateSamplersDeferred", n55_sep_samplers},
     {"nvnCommandBufferBindTransformFeedbackBuffer", n55_nop}, {"nvnCommandBufferBindTransformFeedbackBuffers", n55_nop},
     {"nvnCommandBufferBeginTransformFeedback", n55_nop}, {"nvnCommandBufferEndTransformFeedback", n55_nop},
     {"nvnCommandBufferPauseTransformFeedback", n55_nop}, {"nvnCommandBufferResumeTransformFeedback", n55_nop},

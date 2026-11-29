@@ -5488,6 +5488,7 @@ static void exec(const Cmd *m, int depth) {
     }
     case OP_TEXTURES: {
         int stage = (int)a[0] % 6, first = (int)a[1], count = (int)a[2];
+        if (a[0] >= 6) break;                      /* [stella] textura / sampler separado (nvn_gl.c n55_sep_bind): ainda nao tratado neste back end */
         if (g_texmemo_on < 0) { const char *e = getenv("WT_VK_TEXMEMO"); g_texmemo_on = e ? atoi(e) : 1; }
         LONG64 gen1 = nvn_front_pool_gen() + 1;
         for (int i = 0; i < count && first + i < 32; i++) {

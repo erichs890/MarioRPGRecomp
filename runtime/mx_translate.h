@@ -102,6 +102,12 @@ typedef struct {
     uint32_t cbufs;                  /* constant buffers referenced */
     uint32_t in_attr, out_attr;      /* generic attributes read / written */
     uint32_t tex_units;              /* texture units referenced (bound handles) */
+    /* [stella] texturas e samplers SEPARADOS (nvnCommandBufferBindSeparateTexture / ...Sampler; ver sep_unit em
+     * mx_translate.c). Quando nsep > 0, a unidade u do texto NAO e a unidade u do jogo: e o par (textura separada
+     * sep_tex[u], sampler separado sep_smp[u]; 255 = sem sampler). O back end monta a tabela de handles do programa
+     * a partir desses pares. */
+    int nsep;
+    uint8_t sep_tex[32], sep_smp[32];
     uint32_t ssbos, ssbo_written;    /* game storage buffers referenced (LDG / STG) and whether the shader writes them */
     uint32_t images, images_read, images_written;      /* image units used (SULD / SUST) */
     uint16_t image_gl_format[8];     /* internal format each used image must be bound with (typed accesses name their own) */

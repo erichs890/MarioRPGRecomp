@@ -150,3 +150,13 @@ Alterações em arquivos copiados (marcadas `[stella]`):
   `GetSampleByteSize`, `GetAudioOutBufferDataSize`, `GetActiveAudioDeviceChannelCountForOutput`;
   `nn::codec::HardwareOpusMultiStreamDecoder` (bloco `[stella]`).
 - `runtime/os_threads.c`: `GetThreadNamePointer`.
+
+### 2026-11-28 — texturas e samplers separados (shaders `TEX (b)` / `TXQ (b)`)
+
+- `runtime/mx_translate.c` / `.h`: `last_writer`, `sep_unit` (bloco `[stella]`); `TEX (b)` e `TXQ (b)` passam por
+  `op_tex` / `op_txq` com os campos da forma (b); `MxOut.nsep / sep_tex / sep_smp`.
+- `runtime/nvn_gl.c`: `n55_sep_bind` (binds separados gravados como `OP_TEXTURES` com o tipo somado ao estágio),
+  `S.sep_tex` / `S.sep_smp`, `SepInfo` por estágio, `sep_rebuild` antes de ligar a tabela de handles.
+- `runtime/nvn_vk_draw.c`: ignora, por enquanto, os `OP_TEXTURES` de binds separados.
+- `runtime/nvn_front.h`: só um comentário.
+- Arquivo novo (próprio): `tools/mxdis.py`.
