@@ -287,6 +287,81 @@ static void c_getenv(Ctx *c) {
     }
     RET(0);
 }
+/* ------------------------------------------------------------------------------------------------------------------
+ * int stat(const char *path, struct stat *out) — o IL2CPP (camada de arquivos do C#: File.Exists, Directory.Exists...)
+ * pergunta por aqui se um caminho existe e de que tipo é [main 0x403a4]. Reaproveitamos os handlers de nn::fs, que já
+ * sabem traduzir "rom:/..." para o dump: GetEntryType diz se existe e se é pasta; OpenFile + GetFileSize dão o tamanho.
+ * struct stat da musl para AArch64 (0x80 bytes): st_mode em +0x10 (32 bits), st_nlink +0x14, st_size +0x30,
+ * st_blksize +0x38, st_blocks +0x40. Os tempos ficam zerados (o romfs não tem datas).
+ * Em erro: devolve -1 e errno = ENOENT (2), que é o que o chamador testa. */
+static uint64_t call_handler3(Ctx *c, const char *name, uint64_t a0, uint64_t a1, uint64_t a2) {
+    ImportFn f = stella_forward(c, name);
+    uint64_t save[3] = {c->x[0], c->x[1], c->x[2]}, r;
+    c->x[0] = a0; c->x[1] = a1; c->x[2] = a2;
+    f(c);
+    r = c->x[0];
+    c->x[0] = save[0]; c->x[1] = save[1]; c->x[2] = save[2];
+    return r;
+}
+static void c_stat(Ctx *c) {
+    uint64_t path = A0, out = A1;
+    uint32_t type = 0;                               /* nn::fs::DirectoryEntryType: 0 = pasta, 1 = arquivo */
+    uint64_t handle = 0, size = 0;
+    uint32_t r = (uint32_t)call_handler3(c, "_ZN2nn2fs12GetEntryTypeEPNS0_18DirectoryEntryTypeEPKc", (uint64_t)(uintptr_t)&type, path, 0);
+    trace_printf("     stat(%s) -> %s\n", (const char *)(uintptr_t)path, r ? "nao existe" : type ? "arquivo" : "pasta");
+    if (r) {
+        uint64_t e = call_handler3(c, "__errno_location", 0, 0, 0);
+        if (e) wr32(e, 2);                           /* ENOENT */
+        RET((uint64_t)-1);
+        return;
+    }
+    if (type == 1 && (uint32_t)call_handler3(c, "_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci", (uint64_t)(uintptr_t)&handle, path, 1) == 0) {
+        call_handler3(c, "_ZN2nn2fs11GetFileSizeEPlNS0_10FileHandleE", (uint64_t)(uintptr_t)&size, handle, 0);
+        call_handler3(c, "_ZN2nn2fs9CloseFileENS0_10FileHandleE", handle, 0, 0);
+    }
+    memset((void *)(uintptr_t)out, 0, 0x80);
+    wr32(out + 0x10, type == 1 ? 0100444u : 0040555u);   /* S_IFREG ou S_IFDIR, somente leitura */
+    wr32(out + 0x14, 1);
+    wr64(out + 0x30, size);
+    wr32(out + 0x38, 4096);
+    wr64(out + 0x40, (size + 511) / 512);
+    RET(0);
+}
+
+/* int nn::diag::GetBacktrace(uintptr_t *out, int count) — endereços de retorno da pilha de chamadas atual.
+ * A Unity usa para montar o texto de "stack trace" de um log ou exceção. No AArch64 cada função guarda, no início do
+ * seu quadro, o par (x29 anterior, x30 de retorno); x29 aponta para esse par, formando uma lista ligada que seguimos.
+ * Como o código traduzido mantém x29 e a pilha do jogo iguais aos do console, a lista existe de verdade aqui.
+ * Cada passo confere se o endereço é legível, porque um quadro corrompido não pode derrubar o programa. */
+static int readable16(uint64_t a) {
+    MEMORY_BASIC_INFORMATION mi;
+    return a > 0x10000 && !(a & 7) && VirtualQuery((void *)(uintptr_t)a, &mi, sizeof mi) && mi.State == MEM_COMMIT &&
+           !(mi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) && (uint64_t)(uintptr_t)mi.BaseAddress + mi.RegionSize >= a + 16;
+}
+static void diag_GetBacktrace(Ctx *c) {
+    uint64_t out = A0, fp = c->x[29];
+    int max = (int)A1, n = 0;
+    if (max > 0) wr64(out + 8ull * n++, c->x[30]);   /* quem chamou GetBacktrace */
+    while (n < max && readable16(fp)) {
+        uint64_t next = rd64(fp), lr = rd64(fp + 8);
+        if (!lr) break;
+        wr64(out + 8ull * n++, lr);
+        if (next <= fp) break;                       /* a pilha cresce para baixo: o quadro anterior fica acima */
+        fp = next;
+    }
+    RET((uint64_t)n);
+}
+
+/* nn::TimeSpan nn::oe::GetProgramTotalActiveTime() — há quanto tempo o programa está em primeiro plano, em
+ * nanossegundos. Aqui: tempo desde a primeira chamada (o jogo só usa diferenças). */
+static void oe_GetProgramTotalActiveTime(Ctx *c) {
+    static LARGE_INTEGER t0, fq;
+    LARGE_INTEGER now;
+    if (!fq.QuadPart) { QueryPerformanceFrequency(&fq); QueryPerformanceCounter(&t0); }
+    QueryPerformanceCounter(&now);
+    RET((uint64_t)((double)(now.QuadPart - t0.QuadPart) * 1e9 / (double)fq.QuadPart));
+}
+
 static void c_puts(Ctx *c) { printf("[jogo] %s\n", STRP(0)); RET(0); }
 static void c_fputc(Ctx *c) { putchar((int)A0); RET(A0 & 0xff); }
 static void m_ldexp(Ctx *c) { double r = ldexp(D0, (int)A0); vzero(&c->v[0]); D0 = r; }
@@ -417,7 +492,8 @@ static const ImportDef stella_imports[] = {
     {"nnosSleepThread", nnos_SleepThread}, {"nnosInitializeMutex", nnos_InitializeMutex}, {"nnosFinalizeMutex", nnos_FinalizeMutex},
     {"nnosLockMutex", nnos_LockMutex}, {"nnosUnlockMutex", nnos_UnlockMutex}, {"nnosInitializeEvent", nnos_InitializeEvent},
     {"nnosFinalizeEvent", nnos_FinalizeEvent}, {"nnosSignalEvent", nnos_SignalEvent}, {"nnosWaitEvent", nnos_WaitEvent},
-    {"nnsslInitialize", ssl_Initialize}, {"getenv", c_getenv},
+    {"nnsslInitialize", ssl_Initialize}, {"getenv", c_getenv}, {"stat", c_stat},
+    {"_ZN2nn4diag12GetBacktraceEPmi", diag_GetBacktrace}, {"_ZN2nn2oe25GetProgramTotalActiveTimeEv", oe_GetProgramTotalActiveTime},
     {"_ZN2nn2vi20GetDisplayVsyncEventEPNS_2os15SystemEventTypeEPNS0_7DisplayE", vi_GetDisplayVsyncEvent},
     {"puts", c_puts}, {"fputc", c_fputc}, {"ldexp", m_ldexp}, {"ldexpf", m_ldexpf},
     {"ceilf", m_ceilf}, {"fabsf", m_fabsf}, {"floorf", m_floorf}, {"nearbyintf", m_nearbyintf},
