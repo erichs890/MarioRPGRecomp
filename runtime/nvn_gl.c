@@ -4641,6 +4641,42 @@ static void texb_get_depth(Ctx *c) { RET(TB->depth); }
 static void texb_get_levels(Ctx *c) { RET(TB->levels); }
 static void texb_get_samples(Ctx *c) { RET(TB->samples); }
 
+/* [stella] WT_TEXDUMP=<pasta>: grava em PNG o nivel 0 de cada textura 2D que o jogo cria ja com dados (os assets da
+ * Unity chegam assim, "empacotados"). Nome do arquivo: <hash>_<largura>x<altura>_f<formato NVN>.png, onde o hash e o
+ * FNV-1a de 64 bits dos bytes do nivel 0 como estao na memoria do jogo. E a ferramenta para achar uma textura (por
+ * exemplo o atlas dos icones de botao) e a base para trocar texturas por hash. So para analise: as imagens sao do
+ * jogo e nao vao para o repositorio. */
+static void stella_tex_dump(Tex *t) {
+    static const char *dir;
+    static int init, count;
+    if (!init) { dir = getenv("WT_TEXDUMP"); init = 1; if (dir) CreateDirectoryA(dir, NULL); }
+    if (!dir || count >= 6000) return;
+    TexBuilder *b = &t->b;
+    const uint8_t *src = b->packaged ? P(b->packaged) : t->mem;
+    if (!src || b->target != 1 || (b->flags & 0x10) || b->width < 16 || b->height < 16 || b->width > 4096 || b->height > 4096) return;
+    TexLayout L;
+    tex_lay(b, &L);
+    const uint8_t *p = tex_level_ptr(&L, src, 0, 0);
+    if (!b->packaged && t->limit && p + L.lvl_size[0] > t->limit) return;
+    uint64_t h = 0xcbf29ce484222325ull, any = 0;
+    for (size_t i = 0; i < L.lvl_size[0]; i++) { h = (h ^ p[i]) * 0x100000001b3ull; any |= p[i]; }
+    if (!any) return;                                   /* memoria ainda vazia: os dados chegam depois, por copia */
+    int w = L.lvl_w[0], hh = L.lvl_h[0];
+    {   char seen[400];                                 /* a mesma textura e lida a cada reenvio: um arquivo por hash basta */
+        snprintf(seen, sizeof seen, "%s/%016llx_%dx%d_f%02x.png", dir, (unsigned long long)h, w, hh, b->format);
+        if (GetFileAttributesA(seen) != INVALID_FILE_ATTRIBUTES) return; }
+    uint8_t *lin = malloc(L.lvl_linear_size[0] + 64), *rgba = malloc((size_t)w * hh * 4);
+    if (lin && rgba) {
+        tex_deswizzle_level(&L, 0, p, lin);
+        if (tex_decode_rgba8(b->format, lin, w, hh, rgba) == 0 || tex_convert_rgba8(b->format, lin, w, hh, rgba) == 0) {
+            char path[400];
+            snprintf(path, sizeof path, "%s/%016llx_%dx%d_f%02x.png", dir, (unsigned long long)h, w, hh, b->format);
+            if (tex_write_png(path, rgba, w, hh) == 0) count++;
+        }
+    }
+    free(lin); free(rgba);
+}
+static void stella_pt_gone(Tex *t);                     /* [stella] mais abaixo */
 void prompts_texture(uint8_t *mem, const uint8_t *limit, int format, int width, int height);   /* prompts.c */
 void prompts_texture_gone(const uint8_t *mem);
 static void tex_initialize(Ctx *c) {                   /* (texture, builder) */
@@ -4657,6 +4693,7 @@ static void tex_initialize(Ctx *c) {                   /* (texture, builder) */
 static void tex_finalize(Ctx *c) {
     gl_barrier();
     Tex *t = hobj(A0, K_TEX);
+    if (t) stella_pt_gone(t);                           /* [stella] */
     if (!t) return;
     prompts_texture_gone(t->mem);
     InterlockedExchange(&t->dead, 1);
@@ -4920,9 +4957,40 @@ static void cmd_draw_elements_inst(Ctx *c) {            /* (cmdbuf, mode, type, 
     logf_limited(&nlog, 6, "nvn_gl: DrawElementsInstanced mode %d type %d count %d index %llx x5=%d x6=%d x7=%d\n", (int)A1, (int)A2, (int)A3, (unsigned long long)A4, (int)A5, (int)A6, (int)A7);
     rec(c, OP_DRAW_ELEMENTS, 0);
 }
+/* [stella] WT_TEXDUMP, segunda entrada: a Unity cria a textura vazia e manda os dados depois, com
+ * nvnCommandBufferCopyBufferToTexture. Aqui os dados estao num buffer do jogo em linhas corridas de blocos (sem o
+ * "swizzle" da memoria de textura). So despejamos a copia que cobre o nivel 0 inteiro. `data` e o endereco no jogo. */
+static void stella_tex_dump_copy(Tex *t, uint64_t data, const int *region, int level, int64_t row_stride) {
+    static const char *dir;
+    static int init, count;
+    if (!init) { dir = getenv("WT_TEXDUMP"); init = 1; if (dir) CreateDirectoryA(dir, NULL); }
+    if (!dir || count >= 8000 || !t || !data || level != 0) return;
+    TexBuilder *b = &t->b;
+    const TexFormat *tf = tex_format(b->format);
+    int w = b->width, h = b->height;
+    if (!tf || b->target != 1 || w < 16 || h < 16 || w > 4096 || h > 4096) return;
+    if (region[0] || region[1] || region[3] != w || region[4] != h) return;
+    size_t bytes = (size_t)((w + tf->bw - 1) / tf->bw) * ((h + tf->bh - 1) / tf->bh) * tf->bpb;
+    if (row_stride && (size_t)row_stride != (size_t)((w + tf->bw - 1) / tf->bw) * tf->bpb) return;
+    const uint8_t *p = P(data);
+    uint64_t hsh = 0xcbf29ce484222325ull;
+    for (size_t i = 0; i < bytes; i++) hsh = (hsh ^ p[i]) * 0x100000001b3ull;
+    uint8_t *rgba = malloc((size_t)w * h * 4);
+    if (rgba && (tex_decode_rgba8(b->format, p, w, h, rgba) == 0 || tex_convert_rgba8(b->format, p, w, h, rgba) == 0)) {
+        char path[400];
+        snprintf(path, sizeof path, "%s/%016llx_%dx%d_f%02x.png", dir, (unsigned long long)hsh, w, h, b->format);
+        if (tex_write_png(path, rgba, w, h) == 0) count++;
+    }
+    free(rgba);
+}
 static void cmd_copy_buf_tex(Ctx *c) {                  /* (cmdbuf, buffer, texture, view, region, flags) */
     uint64_t view = A3, region = A4;
     Tex *t = hobj(A2, K_TEX);
+    if (region) { View vw; memset(&vw, 0, sizeof vw); if (view) memcpy(&vw, P(view), sizeof vw);      /* [stella] WT_TEXDUMP */
+                  stella_tex_dump_copy(t, A1, (const int *)P(region), (vw.set & 0x81) == 0x81 ? vw.lvl0 : 0, cb_get(A0)->row_stride);
+                  /* [stella] stella_prompts.c: se esta e a faixa dos icones de botao, pinta-a conforme o dispositivo em uso */
+                  if (t && ((vw.set & 0x81) != 0x81 || vw.lvl0 == 0)) { void stella_prompts_copy(uint64_t, int, int, int, uint64_t, const int *, int64_t);
+                      stella_prompts_copy(A2, t->b.width, t->b.height, t->b.format, A1, (const int *)P(region), cb_get(A0)->row_stride); } }
     Cmd *m = rec(c, OP_COPY_BUF_TEX, 48);
     CmdBuf *cb = cb_get(A0);
     /* PR #14 (xtlg511): the copy takes the strides this command buffer has now (SetCopyRowStride / SetCopyImageStride), as
@@ -6193,6 +6261,80 @@ void nvn_front_tex_prep_report(void) {
     if (g_tp_n > 0) printf("nvn_vk_tex: decoded ahead by %d threads: %lld used, %lld stale (the memory changed), %lld not finished at their use\n", g_tp_n, (long long)g_tp_hit, (long long)g_tp_stale, (long long)g_tp_late);
     if (getenv("WT_TEXPREP_CHECK")) printf("nvn_vk_tex: TEST: %lld levels decoded ahead differ from a decode at the use\n", (long long)g_tp_diff);
 }
+/* [stella] Troca de texturas por hash (stella_texmod.c): mods de textura e icones de botao por dispositivo.
+ * Chamado quando o renderizador Vulkan vai ler os texels de `t`. Se ha uma imagem para o hash do nivel 0, entrega
+ * essa imagem (e os niveis menores, reduzidos por media) no formato que o renderizador pediu, e devolve 1.
+ * `decode`: 0 = o renderizador quer os dados no formato do jogo; 1 = RGBA8; 2 = blocos BC3; 3 = blocos BC7. */
+int stella_texmod_on(int w, int h);
+int stella_texmod_kind(uint64_t hash, int w, int h);
+uint8_t *stella_texmod_make(uint64_t hash, int w, int h, int kind, const uint8_t *orig);
+#define STELLA_PT_MAX 96
+static Tex *volatile g_stella_pt[STELLA_PT_MAX];        /* texturas de icone de botao vivas: relidas quando o dispositivo muda */
+static void stella_pt_add(Tex *t) {
+    for (int i = 0; i < STELLA_PT_MAX; i++) if (g_stella_pt[i] == t) return;
+    for (int i = 0; i < STELLA_PT_MAX; i++) if (!InterlockedCompareExchangePointer((void *volatile *)&g_stella_pt[i], t, NULL)) return;
+}
+static void stella_pt_gone(Tex *t) { for (int i = 0; i < STELLA_PT_MAX; i++) InterlockedCompareExchangePointer((void *volatile *)&g_stella_pt[i], NULL, t); }
+void nvn_stella_prompts_dirty(void) { for (int i = 0; i < STELLA_PT_MAX; i++) { Tex *t = g_stella_pt[i]; if (t && !t->dead) t->dirty = 1; } }
+/* Reduz uma imagem RGBA para (dw x dh) pela media da area de cada texel de destino. */
+static uint8_t *stella_shrink(const uint8_t *src, int sw, int sh, int dw, int dh) {
+    uint8_t *d = malloc((size_t)dw * dh * 4);
+    if (!d) return NULL;
+    for (int y = 0; y < dh; y++)
+        for (int x = 0; x < dw; x++) {
+            int xa = x * sw / dw, xb = (x + 1) * sw / dw, ya = y * sh / dh, yb = (y + 1) * sh / dh;
+            unsigned acc[4] = {0, 0, 0, 0}, n = 0;
+            if (xb <= xa) xb = xa + 1;
+            if (yb <= ya) yb = ya + 1;
+            for (int j = ya; j < yb && j < sh; j++) for (int i = xa; i < xb && i < sw; i++) { const uint8_t *q = src + ((size_t)j * sw + i) * 4; acc[0] += q[0]; acc[1] += q[1]; acc[2] += q[2]; acc[3] += q[3]; n++; }
+            for (int c = 0; c < 4; c++) d[((size_t)y * dw + x) * 4 + c] = (uint8_t)(n ? acc[c] / n : 0);
+        }
+    return d;
+}
+static int stella_tex_replace(Tex *t, const uint8_t *src, int decode, nvn_front_put_fn *put) {
+    TexBuilder *b = &t->b;
+    if (b->target != 1 || !stella_texmod_on(b->width, b->height)) return 0;
+    TexLayout L;
+    tex_lay(b, &L);
+    if (L.layers != 1) return 0;
+    const uint8_t *p = tex_level_ptr(&L, src, 0, 0);
+    if (!b->packaged && t->limit && p + L.lvl_size[0] > t->limit) return 0;
+    uint64_t hash = 0xcbf29ce484222325ull;
+    for (size_t i = 0; i < L.lvl_size[0]; i++) hash = (hash ^ p[i]) * 0x100000001b3ull;
+    int w = L.lvl_w[0], h = L.lvl_h[0], kind = stella_texmod_kind(hash, w, h);
+    if (!kind) return 0;
+    /* em que formato entregar: o que o renderizador pediu, ou (decode 0) o proprio formato do jogo, se sabemos gera-lo */
+    int enc = decode ? decode : (b->format == 0x25 || b->format == 0x38) ? 1 : (b->format == 0x44 || b->format == 0x48) ? 2 : (b->format == 0x4D || b->format == 0x4E) ? 3 : -1;
+    if (enc < 0) { static int said; if (said++ < 8) printf("mods de textura: %016llx tem formato 0x%x, que ainda nao sei trocar; mantida a do jogo\n", (unsigned long long)hash, b->format); return 0; }
+    uint8_t *orig = NULL;
+    if (kind == 2) {                                    /* icone de botao: a imagem nova parte da original */
+        uint8_t *lin = malloc(L.lvl_linear_size[0] + 64);
+        orig = malloc((size_t)w * h * 4);
+        if (lin && orig) { tex_deswizzle_level(&L, 0, p, lin); if (tex_decode_rgba8(b->format, lin, w, h, orig) != 0 && tex_convert_rgba8(b->format, lin, w, h, orig) != 0) { free(orig); orig = NULL; } }
+        free(lin);
+        stella_pt_add(t);
+    }
+    uint8_t *rep = stella_texmod_make(hash, w, h, kind, orig);
+    free(orig);
+    if (!rep) return 0;
+    int levels = nvn_front_tex_levels(t);
+    for (int l = 0; l < levels && l < L.levels; l++) {
+        int lw = L.lvl_w[l], lh = L.lvl_h[l];
+        uint8_t *lv = l ? stella_shrink(rep, w, h, lw, lh) : rep;
+        if (!lv) break;
+        size_t blocks = (size_t)((lw + 3) / 4) * ((lh + 3) / 4) * 16;
+        if (enc == 1) put(t, l, 0, lw, lh, 1, lv, (size_t)lw * lh * 4, decode == 1, 0);
+        else {
+            uint8_t *bc = malloc(blocks);
+            if (bc) { if (enc == 2) tex_encode_bc3(lv, lw, lh, bc); else tex_encode_bc7(lv, lw, lh, bc); put(t, l, 0, lw, lh, 1, bc, blocks, 0, 0); }
+            free(bc);
+        }
+        if (l) free(lv);
+    }
+    free(rep);
+    nvn_front_tex_prep_drop(t);                         /* um trabalho de decodificacao adiantado desta textura nao serve mais */
+    return 1;
+}
 /* tex_upload_memory with the texels handed to the caller instead of glTexSubImage. */
 int nvn_front_tex_read(Tex *t, int decode, nvn_front_put_fn *put) {
     static uint8_t *tmp;
@@ -6208,6 +6350,8 @@ int nvn_front_tex_read(Tex *t, int decode, nvn_front_put_fn *put) {
         g_st.tex_bytes += stride * b->height;
         return 1;
     }
+    stella_tex_dump(t);                                 /* [stella] WT_TEXDUMP: aqui a memoria ja tem os dados do jogo */
+    if (stella_tex_replace(t, src, decode, put)) return 1;   /* [stella] mods de textura e icones de botao */
     TexLayout L;
     tex_lay(b, &L);
     int levels = nvn_front_tex_levels(t);

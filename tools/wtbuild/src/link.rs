@@ -81,6 +81,8 @@ const HOST_SOURCES: &[&str] = &[
     "pcmenu.c",
     "options_row.c",
     "prompts.c",
+    "stella_prompts.c",
+    "stella_texmod.c", // [stella] troca de texturas por hash (mods de textura, ícones de botão)
     "presence.c",
     "achievements.c",
 ];

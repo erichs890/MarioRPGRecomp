@@ -1228,8 +1228,9 @@ static void fs_OpenFile(Ctx *c) {                     /* (FileHandle *out, const
     if (!r) {
         int found = view_path(m, rel, path) && !is_dir(path);
         if (found && m->kind == MK_ROM && (view = pkz_view_for(rel))) strcpy(path, view->part[0].path);      /* #181 */
+        if (found && m->kind == MK_ROM && !view) { void stella_prompts_file(const char *rel, char *path); stella_prompts_file(rel, path); }   /* [stella] letras de botão por dispositivo */
         if (!found) r = RESULT_PATH_NOT_FOUND;
-        else if (write && m->work[0]) {                    /* copy-on-write: the committed file is never opened for writing */
+        else if (write && m->work[0]) {                  /* copy-on-write: the committed file is never opened for writing */
             char w[MAX_PATH];
             join(w, m->work, rel);
             if (_stricmp(w, path) != 0) { make_parents(w); if (!CopyFileA(path, w, TRUE)) r = RESULT_GENERIC_FAILURE; }

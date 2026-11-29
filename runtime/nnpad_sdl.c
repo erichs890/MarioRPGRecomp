@@ -68,9 +68,12 @@ static const char *const g_kbn[KB_N] = {"A", "B", "X", "Y", "STICK_L", "STICK_R"
  * STICK_R = middle mouse or V, STICK_L = C, D-pad = the arrows or 1 2 3 (demons) and T (taunt), Minus = Tab, Plus = Esc,
  * left stick = W A S D (walk: left Ctrl), right stick = I J K L and the mouse */
 #define KB2(a, b) ((a) | (b) << 8)
-static const int g_kb_default[KB_N] = {KB2(VK_RBUTTON, VK_RETURN), KB2(VK_SPACE, VK_BACK), VK_LBUTTON, 'E', 'C', KB2(VK_MBUTTON, 'V'),
-    'R', 'F', KB2('Q', VK_XBUTTON1), VK_LSHIFT, VK_ESCAPE, VK_TAB, KB2(VK_LEFT, '1'), KB2(VK_UP, '2'), KB2(VK_RIGHT, '3'), KB2(VK_DOWN, 'T'),
-    'A', 'W', 'D', 'S', 'J', 'I', 'L', 'K', VK_LCONTROL};
+/* [stella] Super Mario RPG: um RPG por turnos, sem camera. O esquema e o documentado em jogar.bat e o mesmo de
+ * nnhid.c: Z X C V = A B X Y, Q E = L R, A S = ZL ZR, Enter = +, Backspace = -, setas = analogico esquerdo,
+ * I J K L = direcional digital. (O padrao herdado, de jogo de acao com mouse, esta descrito no comentario acima.) */
+static const int g_kb_default[KB_N] = {'Z', 'X', 'C', 'V', 0, 0,
+    'Q', 'E', 'A', 'S', VK_RETURN, VK_BACK, 'J', 'I', 'L', 'K',
+    VK_LEFT, VK_UP, VK_RIGHT, VK_DOWN, 0, 0, 0, 0, VK_LSHIFT};
 
 static CRITICAL_SECTION g_cs;
 static volatile LONG g_cs_ready;
@@ -199,42 +202,29 @@ static const char *const g_default_ini =
 "player = auto\r\n"
 "; Keys: a letter or digit, LEFT UP RIGHT DOWN ENTER BACKSPACE SPACE TAB ESC SHIFT CTRL ALT LSHIFT RSHIFT LCTRL RCTRL LALT RALT F1..F12,\r\n"
 "; NUM0..NUM9, MOUSE1..MOUSE5 (left, right, middle, back, forward), or 0x<virtual key code>; none = unbound. Two keys for one\r\n"
-"; button: separated by a comma (A = MOUSE2, ENTER). Pad and keyboard work at the same time (no switch needed). The Pro buttons\r\n"
-"; as Bayonetta 3 uses them (the game's Options, Controller page, Type A; another Type there changes them on top of these):\r\n"
-"X = MOUSE1\r\n"
-"; punch\r\n"
-"A = MOUSE2, ENTER\r\n"
-"; kick; confirm in menus\r\n"
-"B = SPACE, BACKSPACE\r\n"
-"; jump; back in menus\r\n"
-"Y = E\r\n"
-"; shoot (hold)\r\n"
-"ZR = LSHIFT\r\n"
-"; dodge\r\n"
-"ZL = Q, MOUSE4\r\n"
-"; Demon Slave (hold, with the attack keys)\r\n"
-"L = R\r\n"
-"; weapon switch\r\n"
-"R = F\r\n"
-"; stance change\r\n"
-"STICK_R = MOUSE3, V\r\n"
-"; camera / lock-on\r\n"
-"STICK_L = C\r\n"
-"; waypoint\r\n"
-"PLUS = ESC\r\n"
-"; pause (also lets the mouse go)\r\n"
-"MINUS = TAB\r\n"
-"; subscreen\r\n"
-"; D-pad: left / up / right = Demon Select, down = taunt; moves in menus\r\n"
-"LEFT = LEFT, 1\r\nUP = UP, 2\r\nRIGHT = RIGHT, 3\r\nDOWN = DOWN, T\r\n"
-"; Left stick (moving; the menus too). A diagonal is as long as a straight push; WALK held = 0.4 of the travel (walking).\r\n"
-"LSTICK_LEFT = A\r\nLSTICK_UP = W\r\nLSTICK_RIGHT = D\r\nLSTICK_DOWN = S\r\nWALK = LCTRL\r\n"
-"; Right stick (the camera) from keys; the mouse moves it too\r\n"
-"RSTICK_LEFT = J\r\nRSTICK_UP = I\r\nRSTICK_RIGHT = L\r\nRSTICK_DOWN = K\r\n"
-"; The mouse moves the camera (the right stick) once you click into the game (borderless / fullscreen: at once): the cursor\r\n"
-"; is hidden and kept in the window (the capturing click is not passed to the game); Esc (pause) or Alt+Tab lets it go.\r\n"
-"; mouse_sensitivity: 1.0 = full stick at 1200 counts a second (a brisk move); mouse_invert_y = on: mouse up = camera down.\r\n"
-"mouse_camera = on\r\nmouse_sensitivity = 1.0\r\nmouse_invert_y = off\r\n"
+"; button: separated by a comma (A = Z, ENTER). Pad and keyboard work at the same time (no switch needed). [stella] Os botoes\r\n"
+"; como o Super Mario RPG os usa:\r\n"
+"A = Z\r\n"
+"; confirmar / falar; nas batalhas, atacar\r\n"
+"B = X\r\n"
+"; voltar / pular\r\n"
+"X = C\r\n"
+"; itens\r\n"
+"Y = V\r\n"
+"; especiais\r\n"
+"L = Q\r\nR = E\r\nZL = A\r\nZR = S\r\n"
+"STICK_R = none\r\nSTICK_L = none\r\n"
+"PLUS = ENTER\r\n"
+"; menu\r\n"
+"MINUS = BACKSPACE\r\n"
+"; direcional digital\r\n"
+"LEFT = J\r\nUP = I\r\nRIGHT = L\r\nDOWN = K\r\n"
+"; analogico esquerdo (andar; os menus tambem). WALK segurado = andar devagar.\r\n"
+"LSTICK_LEFT = LEFT\r\nLSTICK_UP = UP\r\nLSTICK_RIGHT = RIGHT\r\nLSTICK_DOWN = DOWN\r\nWALK = LSHIFT\r\n"
+"; analogico direito: o jogo nao usa\r\n"
+"RSTICK_LEFT = none\r\nRSTICK_UP = none\r\nRSTICK_RIGHT = none\r\nRSTICK_DOWN = none\r\n"
+"; mouse_camera = on faria o mouse mover o analogico direito (heranca de jogo com camera): desligado aqui.\r\n"
+"mouse_camera = off\r\nmouse_sensitivity = 1.0\r\nmouse_invert_y = off\r\n"
 "\r\n"
 "; Per device (GUID from --pad-test). Every key is optional; what is missing falls back to [general] and the built-in default:\r\n"
 "; [device 03000000de280000ff11000000007801]\r\n"
@@ -263,7 +253,7 @@ static void cfg_defaults(Cfg *c) {
     c->def.layout = 2; c->def.dz = 0.10f; c->def.outer = 0.98f; c->def.trig = 0.33f; c->def.rstr = 1.0f; c->def.rumble = 1;
     c->kb_player = -2;
     memcpy(c->kb_vk, g_kb_default, sizeof c->kb_vk);
-    c->mouse_cam = 1; c->mouse_sens = 1.0f;
+    c->mouse_cam = 0; c->mouse_sens = 1.0f;      /* [stella] o jogo não tem câmera livre: mouse desligado por padrão */
 }
 static int parse_vk1(const char *t) {
     char b[24];
