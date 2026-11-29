@@ -291,7 +291,7 @@ static int b3_main(int argc, char **argv) {
 #ifdef __linux__
     prctl(PR_SET_NAME, "Witch Time");          /* [witchtime] process name (B2recomp's is also game_native); threads made later inherit it */
 #endif
-    SDL_SetAppMetadata("Witch Time", NULL, "witchtime");   /* [witchtime] window / audio stream / taskbar name; app id witchtime */
+    SDL_SetAppMetadata("Forest Maze", NULL, "forestmaze");   /* [stella] era "Witch Time" / witchtime */   /* [witchtime] window / audio stream / taskbar name; app id witchtime */
     {   /* pad tools and their self-test (nnpad_sdl.c): no game is started */
         int nnhid_pad_selftest(void), nnpad_tool(int, char **);
         int tool;

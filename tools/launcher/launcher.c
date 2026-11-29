@@ -366,7 +366,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_CLOSE:
-        if (g_building && MessageBoxW(h, L"Há um build em andamento. Interromper e sair?", L"Mario RPG Recomp", MB_YESNO | MB_ICONQUESTION) != IDYES) return 0;
+        if (g_building && MessageBoxW(h, L"Há um build em andamento. Interromper e sair?", L"Forest Maze", MB_YESNO | MB_ICONQUESTION) != IDYES) return 0;
         do_stop();
         DestroyWindow(h);
         return 0;
@@ -392,7 +392,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
     wc.hCursor = LoadCursorW(NULL, IDC_ARROW); wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
     wc.hIcon = LoadIconW(NULL, IDI_APPLICATION);
     RegisterClassW(&wc);
-    HWND w = CreateWindowExW(0, L"StellaLauncher", L"Mario RPG Recomp — launcher", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 980, 640, NULL, NULL, inst, NULL);
+    HWND w = CreateWindowExW(0, L"StellaLauncher", L"Forest Maze — launcher", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 980, 640, NULL, NULL, inst, NULL);
     if (!w) return 1;
     SetWindowPos(w, NULL, 0, 0, S(980), S(640), SWP_NOMOVE | SWP_NOZORDER);      /* g_dpi foi lido em WM_CREATE */
     ShowWindow(w, show);

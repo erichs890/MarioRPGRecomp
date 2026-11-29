@@ -222,6 +222,7 @@ Diferença entre os renderizadores nesta cena:
   suporta no alvo Vulkan (`machine code not translated: warp shuffle (OpenGL target)`, programas #63, #85, #109...).
 Por isso o launcher e o `jogar.bat` passaram a usar o Vulkan por padrão.
 
+A janela do jogo e a do launcher chamam-se "Forest Maze" (nome escolhido pelo usuário; `WT_TITLE` troca).
 Para jogar: `mario-rpg-launcher.exe` na raiz (fonte em `tools/launcher/`; compila com `tools/launcher/build.sh`) ou
 `jogar.bat`. O launcher mostra o estado, roda o `wtbuild setup` com a saída ao vivo e inicia o jogo com o
 renderizador escolhido. Testado: Construir (9 etapas, 14 s com tudo em dia) e Jogar.
