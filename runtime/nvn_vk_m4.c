@@ -28,9 +28,11 @@ typedef struct VStage {
     volatile LONG warm;                            /* [witchtime] a pipeline was made with this stage: the driver has compiled it (warm_main) */
     int early;                                     /* fragment: MxOut.early_tests (2: a draw whose alpha test or alpha-to-coverage can discard takes the MX_FO_NO_EARLY variant) */
     uint64_t tbind_hash; int tbind_ok;             /* cached Set-1 binding-number hash for g_tset lookup */
+    int nsep; uint8_t sep_tex[32], sep_smp[32];    /* [stella] MxOut.nsep / sep_tex / sep_smp: a unidade u do texto = (textura separada, sampler separado); ver sep_apply em nvn_vk_draw.c */
 } VStage;
-#define MX_VK_VERSION 24u                        /* part of every hash: change it when mx_translate's Vulkan text or these records change */
-typedef struct { uint32_t magic; int32_t stage, code_len; uint32_t key[4], fo; uint64_t spv, hb; uint32_t cbufs, ssbos, ssbo_w, images, dep, tex_units, in_attr, out_attr; int32_t uses_alpha, nsmp; VSmp smp[64]; uint16_t img_fmt[8]; uint8_t img_type[8]; int32_t early; } StageRec;
+#define MX_VK_VERSION 26u       /* [stella] 25, 26: formas (b) das instrucoes de textura e os pares separados no registro */
+#define MX_VK_VERSION_UPSTREAM 24u                        /* part of every hash: change it when mx_translate's Vulkan text or these records change */
+typedef struct { uint32_t magic; int32_t stage, code_len; uint32_t key[4], fo; uint64_t spv, hb; uint32_t cbufs, ssbos, ssbo_w, images, dep, tex_units, in_attr, out_attr; int32_t uses_alpha, nsmp; VSmp smp[64]; uint16_t img_fmt[8]; uint8_t img_type[8]; int32_t early; int32_t nsep; uint8_t sep_tex[32], sep_smp[32]; /* [stella] */ } StageRec;
 typedef struct { uint32_t magic, key[4], fo, dep, tex; uint64_t vh; } VarRec;      /* ..\cache\vk\stage\<stage>_<hb>.var: the variants of one code */
 #define STAGEREC_MAGIC (0x52545356u + MX_VK_VERSION)
 typedef struct { int stage, code_len, serial, rs, nograin; uint32_t hdr; const uint8_t *code, *cdata; uint32_t cdata_size, local[3], smem, lmem, tess[4]; } SSrc;      /* tess: the evaluation stage's mode (Stage.tess); rs: a fragment stage translated for a scale other than 1.0, kept here because a worker may build it after the scale changed */
@@ -293,6 +295,7 @@ static void vstage_from_rec(VStage *v, const StageRec *r, uint64_t vh, VkShaderM
     v->uses_alpha = r->uses_alpha; v->nsmp = r->nsmp; memcpy(v->smp, r->smp, sizeof v->smp);
     memcpy(v->img_fmt, r->img_fmt, sizeof v->img_fmt); memcpy(v->img_type, r->img_type, sizeof v->img_type);
     v->early = r->early;
+    v->nsep = r->nsep >= 0 && r->nsep <= 32 ? r->nsep : 0; memcpy(v->sep_tex, r->sep_tex, 32); memcpy(v->sep_smp, r->sep_smp, 32);      /* [stella] */
     v->mod = mod; v->ok = 1;
 }
 static int key_fits(int s, const uint32_t *want, const uint32_t *have, uint32_t dep, uint32_t tex) {
@@ -507,6 +510,7 @@ static void vstage_build(VStage *v, const SSrc *src) {
             module_name(v->mod, src);
             v->cbufs = out.cbufs; v->ssbos = out.ssbos; v->ssbo_w = out.ssbo_written; v->images = out.images; v->in_attr = out.in_attr; v->out_attr = out.out_attr;
             v->dep = s == 0 ? out.int_dep : 0; v->tex_units = out.tex_units; v->uses_alpha = out.uses_alpha; v->nsmp = out.nsmp; v->early = out.early_tests;
+            v->nsep = out.nsep; memcpy(v->sep_tex, out.sep_tex, 32); memcpy(v->sep_smp, out.sep_smp, 32);      /* [stella] */
             memcpy(v->img_fmt, out.image_gl_format, sizeof v->img_fmt); memcpy(v->img_type, out.image_type, sizeof v->img_type);
             for (int i = 0; i < out.nsmp && i < 64; i++) {
                 const char *ty = out.smp[i].type;
@@ -524,6 +528,7 @@ static void vstage_build(VStage *v, const SSrc *src) {
                 r.magic = STAGEREC_MAGIC; r.stage = s; r.code_len = v->code_len; memcpy(r.key, v->key, 16); r.fo = v->fo; r.spv = spv_hash; r.hb = v->hb;
                 r.cbufs = v->cbufs; r.ssbos = v->ssbos; r.ssbo_w = v->ssbo_w; r.images = v->images; r.dep = v->dep; r.tex_units = v->tex_units; r.in_attr = v->in_attr; r.out_attr = v->out_attr;
                 r.uses_alpha = v->uses_alpha; r.nsmp = v->nsmp; memcpy(r.smp, v->smp, sizeof r.smp); r.early = v->early;
+                r.nsep = v->nsep; memcpy(r.sep_tex, v->sep_tex, 32); memcpy(r.sep_smp, v->sep_smp, 32);      /* [stella] */
                 memcpy(r.img_fmt, v->img_fmt, sizeof r.img_fmt); memcpy(r.img_type, v->img_type, sizeof r.img_type);
                 snprintf(path, sizeof path, "%s/stage/%d_%016llx.st", vkc_dir(), s, (unsigned long long)v->h);
                 if (!glslin_used && (fp = fopen(path, "wb")) != NULL) { fwrite(&r, 1, sizeof r, fp); fclose(fp); }      /* a test override is never cached */

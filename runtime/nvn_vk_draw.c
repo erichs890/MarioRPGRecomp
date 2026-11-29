@@ -397,6 +397,7 @@ static struct {
     Range ubo[6][16], ssbo[6][32], vbuf[32];
     uint64_t nvn_tex[6][32], c2[6][112];
     uint32_t tex_int[6], tex_sint[6];
+    uint64_t sep_tex[6][128], sep_smp[6][128];    /* [stella] handles de BindSeparateTexture / BindSeparateSampler */
     uint32_t patch;                                /* [witchtime] nvnCommandBufferSetPatchSize */
     uint32_t vattr[32]; int nattr;
     struct { uint32_t stride, divisor; } vstream[32];
@@ -2585,6 +2586,49 @@ static int tex_lookup_h(uint64_t nh, Tex **t, View *view, SamplerParams *sp, Tex
     if (r & 2) m->smp = *sp;
     return r;
 }
+/* [stella] liga o handle h (textura | sampler << 20) a unidade u do estagio: o corpo que estava em OP_TEXTURES, agora tambem
+ * chamado por sep_apply para as unidades de um programa com texturas e samplers separados. */
+static uint32_t g_c2_ver[6];      /* definido mais abaixo (tentativa de definicao: o mesmo objeto) */
+static void vk_set_unit(int stage, unsigned u, uint64_t h) {
+    uint32_t dims[4] = {0, 0, 0, 0};
+    int isint = 0;
+    if (g_texmemo_on < 0) { const char *e = getenv("WT_VK_TEXMEMO"); g_texmemo_on = e ? atoi(e) : 1; }
+    LONG64 gen1 = nvn_front_pool_gen() + 1;
+    R.nvn_tex[stage][u] = h;
+    TexMemo *tm = tex_hc_slot(h);
+    if (g_texmemo_on == 1 && tm->c2_ok && tm->gen1 == gen1 && tm->tp == R.tpool && tm->sp == R.spool && tm->nh == h && (!(tm->r & 1) || !tm->t->dead)) {
+        memcpy(dims, tm->dims, 16); isint = tm->isint;
+    } else {
+        Tex *t; View v; SamplerParams sp;
+        if (tex_lookup_h(h, &t, &v, &sp, &tm) & 1) {      /* what TXQ reports, and whether the shader must use an integer sampler (resolve_handle's rules) */
+            int glevels = nvn_front_tex_levels(t), l0 = (v.set & 0x81) == 0x81 ? v.lvl0 : 0, nl = (v.set & 0x81) == 0x81 && v.nlvl > 0 ? v.nlvl : glevels - l0, is3d = t->b.target == 2;
+            int layers = (v.set & 0x82) == 0x82 && v.nlay > 0 ? v.nlay : nvn_front_tex_layers(t), nf = (v.set & 0x84) == 0x84 && v.format ? v.format : t->b.format, k = nf >= 0x6D ? nf - 0x6D : (nf - 1) % 12;
+            dims[0] = (uint32_t)lvl_(t->b.width, l0); dims[1] = (uint32_t)lvl_(t->b.height, l0);
+            dims[2] = is3d ? (uint32_t)lvl_(t->b.depth, l0) : (uint32_t)(t->b.target == 9 ? layers / 6 : layers);
+            dims[3] = (uint32_t)(nl > 0 ? nl : 1) | ((uint32_t)is3d << 16);
+            if (((nf >= 1 && nf <= 0x30) || (nf >= 0x6D && nf <= 0x78)) && (k == 2 || k == 3 || k == 7 || k == 8 || k == 10 || k == 11)) isint = k == 3 || k == 8 || k == 11 ? 2 : 1;
+            if (nf == 0x3E) isint = 1;
+        }
+        memcpy(tm->dims, dims, 16); tm->isint = (uint8_t)isint; tm->c2_ok = 1;
+    }
+    if (memcmp(&R.c2[stage][48 + 2 * u], dims, 16)) { memcpy(&R.c2[stage][48 + 2 * u], dims, 16); g_c2_ver[stage]++; }      /* finding 145: c2_ref copies it again */
+    R.tex_int[stage] = (R.tex_int[stage] & ~(1u << u)) | ((uint32_t)(isint != 0) << u);
+    R.tex_sint[stage] = (R.tex_sint[stage] & ~(1u << u)) | ((uint32_t)(isint == 2) << u);
+}
+/* [stella] um estagio traduzido com pares separados (VStage.nsep > 0): a unidade u dele e a textura separada sep_tex[u] com o
+ * sampler separado sep_smp[u], ligados por nvnCommandBufferBindSeparateTexture / ...Sampler. Chamado antes de resolver os
+ * samplers de um draw; so religa o que mudou. */
+static void sep_apply(int s, const VStage *v) {
+    for (int u = 0; u < v->nsep && u < 32; u++) {
+        uint64_t h = R.sep_tex[s][v->sep_tex[u]];
+        if (h && v->sep_smp[u] != 255) h |= R.sep_smp[s][v->sep_smp[u]];
+        if (R.nvn_tex[s][u] != h) vk_set_unit(s, (unsigned)u, h);
+    }
+    /* Atalho consciente: as marcas de "textura inteira" entram na CHAVE da traducao (vstage_get), e aqui o numero da
+     * unidade muda de significado a cada programa. Para a chave nao oscilar entre programas, um estagio com pares
+     * separados nunca marca unidades como inteiras (uma textura inteira amostrada por este caminho leria errado). */
+    R.tex_int[s] = 0; R.tex_sint[s] = 0;
+}
 static int tex_lookup(int s, unsigned u, Tex **t, View *view, SamplerParams *sp) { return tex_lookup_h(R.nvn_tex[s][u], t, view, sp, NULL); }
 static void resolve_sampler(int s, VStage *v, int i) {
     unsigned u = v->smp[i].unit;
@@ -4532,6 +4576,7 @@ static void compute_dispatch_run(Prog *p, Stage *st, VStage *v, uint32_t gx, uin
     pass_end();
     /* textures, then buffers (both may submit: upload, ring wrap, copy-back), then the mask word, then the commands */
     g_ndtex = 0;
+    if (v->nsep) sep_apply(5, v);      /* [stella] */
     for (int i = 0; i < v->nsmp; i++) resolve_sampler(5, v, i);
     for (int k = 0; k < 8; k++) if ((v->images >> k & 1) && !resolve_image(5, v, k)) return;      /* [witchtime] */
     if (g_ncdisp == 2048 || g_cb_pending) cb_sync();
@@ -4651,6 +4696,28 @@ static void fsr_mv_commit(int indexed, VkBuffer ib, VkDeviceSize iboff, VkIndexT
  * Shibuya) waited for the whole previous frame on the GPU. The draw is in the command buffer being recorded once its
  * preparation has ended (nothing between that and the draw call submits): that one is named. */
 static CB *g_dw_cb[32]; static int g_dw_n;
+/* ================================================================== [stella] quads (primitiva 7 da NVN)
+ * O jogo (Unity) desenha retângulos com a primitiva "quads": cada 4 vértices formam um quadrilátero. O Vulkan não
+ * tem essa primitiva (o OpenGL de compatibilidade tem, por isso o outro back end não precisava de nada).
+ * Um quad v0 v1 v2 v3 é o mesmo que dois triângulos (v0 v1 v2) e (v0 v2 v3). Então transformamos o draw num draw
+ * INDEXADO de triângulos: para cada quad, seis índices. quad_indices() monta essa lista num bloco temporário do host
+ * (src = índices originais do jogo, ou NULL para um draw sem índices, em que os vértices são first, first+1, ...).
+ * O draw segue pelo caminho normal de OP_DRAW_ELEMENTS, com os argumentos trocados (ver o início daquele case). */
+static uint32_t *g_quad_idx;
+static size_t g_quad_cap;
+static uint32_t *quad_indices(const void *src, unsigned type, unsigned count, unsigned *out_count) {
+    unsigned quads = count / 4;
+    size_t need = (size_t)quads * 6;
+    if (need > g_quad_cap) { g_quad_cap = need + 1024; g_quad_idx = realloc(g_quad_idx, g_quad_cap * sizeof *g_quad_idx); }
+    static const uint8_t corner[6] = {0, 1, 2, 0, 2, 3};
+    for (unsigned q = 0; q < quads; q++)
+        for (unsigned k = 0; k < 6; k++) {
+            unsigned i = q * 4 + corner[k];
+            g_quad_idx[(size_t)q * 6 + k] = !src ? i : type == 0 ? ((const uint8_t *)src)[i] : type == 1 ? ((const uint16_t *)src)[i] : ((const uint32_t *)src)[i];
+        }
+    *out_count = quads * 6;
+    return g_quad_idx;
+}
 static int draw_prepare(unsigned prim) {
     g_dw_n = 0;
     g_dp_fs_stores = 0;
@@ -4732,6 +4799,7 @@ static int draw_prepare(unsigned prim) {
     /* 1. textures (may upload, change layouts, end the pass) */
     g_ndtex = 0;
     g_movie_y = 0; g_fs_screen = g_fs_small = 0;
+    for (int j = 0; j < nsv; j++) if (sv[j]->nsep) sep_apply(sx[j], sv[j]);      /* [stella] */
     for (int j = 0; j < nsv; j++) for (int i = 0; i < sv[j]->nsmp; i++) resolve_sampler(sx[j], sv[j], i);
     {   int m = g_movie_y && g_rs_bw * 9 != g_rs_bh * 16 && R.ncol > 0 && R.col[0].tex && wintex_is(R.col[0].tex);      /* [witchtime] a movie in a window texture not of 16:9 */
         if (m != g_movie_draw) { g_movie_draw = m; R.dyn_dirty = 1; } }
@@ -5468,6 +5536,7 @@ static unsigned g_tm_draw;                         /* the preparation of every 8
 static void exec(const Cmd *m, int depth) {
     const uint8_t *blob = BLOB(m);
     const uint64_t *a = m->a;
+    uint64_t quad_args[8]; int quad_scratch = 0;      /* [stella] quads: argumentos trocados de um draw (ver OP_DRAW_ARRAYS / OP_DRAW_ELEMENTS) */
     if (++g_poll_ops >= 256) {                     /* finding 138 (WT_FASTSYNC=0: as before) */
         g_poll_ops = 0;
         if (g_fastsync_vk < 0) g_fastsync_vk = !(getenv("WT_FASTSYNC") && !atoi(getenv("WT_FASTSYNC")));
@@ -5488,35 +5557,15 @@ static void exec(const Cmd *m, int depth) {
     }
     case OP_TEXTURES: {
         int stage = (int)a[0] % 6, first = (int)a[1], count = (int)a[2];
-        if (a[0] >= 6) break;                      /* [stella] textura / sampler separado (nvn_gl.c n55_sep_bind): ainda nao tratado neste back end */
-        if (g_texmemo_on < 0) { const char *e = getenv("WT_VK_TEXMEMO"); g_texmemo_on = e ? atoi(e) : 1; }
-        LONG64 gen1 = nvn_front_pool_gen() + 1;
+        if (a[0] >= 6) {                           /* [stella] a[0] = estagio + 6 (textura separada) ou + 12 (sampler separado): nvn_gl.c n55_sep_bind */
+            uint64_t *dst = a[0] >= 12 ? R.sep_smp[stage] : R.sep_tex[stage];
+            for (int i = 0; i < count && first + i < 128; i++) memcpy(&dst[first + i], blob + i * 8, 8);
+            break;
+        }
         for (int i = 0; i < count && first + i < 32; i++) {
             uint64_t h;
-            unsigned u = (unsigned)(first + i);
-            uint32_t dims[4] = {0, 0, 0, 0};
-            int isint = 0;
             memcpy(&h, blob + i * 8, 8);
-            R.nvn_tex[stage][u] = h;
-            TexMemo *tm = tex_hc_slot(h);
-            if (g_texmemo_on == 1 && tm->c2_ok && tm->gen1 == gen1 && tm->tp == R.tpool && tm->sp == R.spool && tm->nh == h && (!(tm->r & 1) || !tm->t->dead)) {
-                memcpy(dims, tm->dims, 16); isint = tm->isint;
-            } else {
-                Tex *t; View v; SamplerParams sp;
-                if (tex_lookup_h(h, &t, &v, &sp, &tm) & 1) {      /* what TXQ reports, and whether the shader must use an integer sampler (resolve_handle's rules) */
-                    int glevels = nvn_front_tex_levels(t), l0 = (v.set & 0x81) == 0x81 ? v.lvl0 : 0, nl = (v.set & 0x81) == 0x81 && v.nlvl > 0 ? v.nlvl : glevels - l0, is3d = t->b.target == 2;
-                    int layers = (v.set & 0x82) == 0x82 && v.nlay > 0 ? v.nlay : nvn_front_tex_layers(t), nf = (v.set & 0x84) == 0x84 && v.format ? v.format : t->b.format, k = nf >= 0x6D ? nf - 0x6D : (nf - 1) % 12;
-                    dims[0] = (uint32_t)lvl_(t->b.width, l0); dims[1] = (uint32_t)lvl_(t->b.height, l0);
-                    dims[2] = is3d ? (uint32_t)lvl_(t->b.depth, l0) : (uint32_t)(t->b.target == 9 ? layers / 6 : layers);
-                    dims[3] = (uint32_t)(nl > 0 ? nl : 1) | ((uint32_t)is3d << 16);
-                    if (((nf >= 1 && nf <= 0x30) || (nf >= 0x6D && nf <= 0x78)) && (k == 2 || k == 3 || k == 7 || k == 8 || k == 10 || k == 11)) isint = k == 3 || k == 8 || k == 11 ? 2 : 1;
-                    if (nf == 0x3E) isint = 1;
-                }
-                memcpy(tm->dims, dims, 16); tm->isint = (uint8_t)isint; tm->c2_ok = 1;
-            }
-            if (memcmp(&R.c2[stage][48 + 2 * u], dims, 16)) { memcpy(&R.c2[stage][48 + 2 * u], dims, 16); g_c2_ver[stage]++; }      /* finding 145: c2_ref copies it again */
-            R.tex_int[stage] = (R.tex_int[stage] & ~(1u << u)) | ((uint32_t)(isint != 0) << u);
-            R.tex_sint[stage] = (R.tex_sint[stage] & ~(1u << u)) | ((uint32_t)(isint == 2) << u);
+            vk_set_unit(stage, (unsigned)(first + i), h);
         }
         break;
     }
@@ -5683,6 +5732,15 @@ static void exec(const Cmd *m, int depth) {
         break;
     }
     case OP_DRAW_ARRAYS:
+        if ((unsigned)a[0] == 7) {                 /* [stella] quads sem indices: vira um draw indexado de triangulos */
+            unsigned n6;
+            uint32_t *qi = quad_indices(NULL, 2, (unsigned)a[2], &n6);
+            /* argumentos de OP_DRAW_ELEMENTS: modo, tipo de indice, quantidade, endereco dos indices, vertice base, instancia base, instancias */
+            quad_args[0] = 4; quad_args[1] = 2; quad_args[2] = n6; quad_args[3] = (uint64_t)(uintptr_t)qi;
+            quad_args[4] = a[1]; quad_args[5] = a[3]; quad_args[6] = a[4];
+            a = quad_args; quad_scratch = 1;
+            goto draw_elements;
+        }
         { int tmd = !(g_tm_draw++ & 7); LONG64 t0 = tmd ? tk() : 0; int ok = draw_prepare((unsigned)a[0]); if (tmd) g_tm[8] += (tk() - t0) * 8; { int dtag = nvn_front_draw_tag(); if (dtag) dt_vk(dtag, nvn_front_draw_tag_next(), ok, m, 0, NULL); } shlog_draw(ok, m, 0); if (!ok) { R.frame_skipped++; nvn_front_count(1, 1); break; } }
         vkCmdDraw(R.cmd, (uint32_t)a[2], (uint32_t)a[4], (uint32_t)a[1], (uint32_t)a[3]);
         if (drawlog_on()) printf("DLI f%lld arrays first %u count %u instances %u base instance %u\n", nvn_front_frame_next(), (unsigned)a[1], (unsigned)a[2], (unsigned)a[4], (unsigned)a[3]);
@@ -5695,6 +5753,14 @@ static void exec(const Cmd *m, int depth) {
         break;
     case OP_DRAW_ELEMENTS: {
         static int vrc_ib = -1;
+        if ((unsigned)a[0] == 7 && a[3] && (int)a[2] >= 4) {      /* [stella] quads com indices: os indices do jogo, 6 por quad */
+            unsigned n6;
+            uint32_t *qi = quad_indices(P(a[3]), (unsigned)a[1] < 3 ? (unsigned)a[1] : 1, (unsigned)a[2], &n6);
+            quad_args[0] = 4; quad_args[1] = 2; quad_args[2] = n6; quad_args[3] = (uint64_t)(uintptr_t)qi;
+            quad_args[4] = a[4]; quad_args[5] = a[5]; quad_args[6] = a[6];
+            a = quad_args; quad_scratch = 1;
+        }
+    draw_elements:
         if (vrc_ib < 0) { const char *e = getenv("WT_VK_VRC_IB"); vrc_ib = e ? atoi(e) : 1; }
         unsigned t = (unsigned)a[1] < 3 ? (unsigned)a[1] : 1;
         int count = (int)a[2];
@@ -5703,7 +5769,7 @@ static void exec(const Cmd *m, int depth) {
         BufRef ib;
         VRes *ikept = NULL;
         uint64_t ib_bytes = (uint64_t)count << t;
-        if (vrc_ib && vrc_use() && !vrc_cb_touch(a[3], ib_bytes)) ikept = vrc_ref(a[3], ib_bytes, &ib);
+        if (!quad_scratch && vrc_ib && vrc_use() && !vrc_cb_touch(a[3], ib_bytes)) ikept = vrc_ref(a[3], ib_bytes, &ib);
         else buf_ref(a[3], ib_bytes, (uint64_t)1 << t, &ib);    /* before the draw is prepared: a ring wrap submits */
         if (ikept) ikept->busy = R.serial + 2;
         { int tmd = !(g_tm_draw++ & 7); LONG64 t0 = tmd ? tk() : 0; int ok = draw_prepare((unsigned)a[0]); if (tmd) g_tm[8] += (tk() - t0) * 8; { int dtag = nvn_front_draw_tag(); if (dtag) dt_vk(dtag, nvn_front_draw_tag_next(), ok, m, 1, &ib); } shlog_draw(ok, m, 1); if (!ok) { R.frame_skipped++; nvn_front_count(1, 1); break; } }

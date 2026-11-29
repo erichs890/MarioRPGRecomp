@@ -517,7 +517,9 @@ static const char *tf_scaled(Mx *e, int unit, const char *smp, const char *coord
 
 /* TLD (bound): integer coords, [lod] [offset] [sample] from Rb */
 static void op_tld(Mx *e, uint64_t i) {
-    unsigned t = MXB(i, 28, 3), mask = MXB(i, 31, 4), c = MXB(i, 8, 8), meta = MXB(i, 20, 8), ms = MXB(i, 50, 1);
+    /* [stella] TLD (b): o registrador dos bits 20..27 traz o handle e os operandos extras comecam no seguinte; os outros
+     * campos ficam onde estao (suyu texture_load.cpp) */
+    unsigned t = MXB(i, 28, 3), mask = MXB(i, 31, 4), c = MXB(i, 8, 8), meta = MXB(i, 20, 8) + (unsigned)e->bl, ms = MXB(i, 50, 1);
     int unit = tex_unit(e, i);
     if (unit < 0) return;
     if (MXB(i, 54, 1)) { fail(e, "TLD.CL", "TLD with LOD clamp"); return; }
@@ -769,23 +771,37 @@ static int c2_word_of_mov(Mx *e, unsigned k) {
     uint64_t j = *(const uint64_t *)(e->base + (size_t)k * 8);
     return decode(j) == MXOP_MOV_cbuf && MXB(j, 34, 5) == 2 ? (int)MXB(j, 20, 14) : -1;
 }
+/* Segue para trás a origem do valor de `reg` visto na instrução `pc` e junta em w[] as palavras de c2 que o
+ * formam (no máximo 2). Formas aceitas, em qualquer combinação e profundidade:
+ *     MOV r, c2[x]          uma palavra
+ *     MOV r, rOutro         cópia: segue rOutro (os shaders grandes guardam o handle e o copiam mais tarde)
+ *     LOP.OR r, rA, c2[y]   as palavras de rA mais y
+ *     LOP.OR r, rA, rB      as palavras de rA mais as de rB
+ * Devolve 0 se encontrar qualquer outra coisa (a tradução do estágio então falha, com o motivo no log). */
+static int handle_words(Mx *e, unsigned pc, unsigned reg, int depth, int *w, int *n) {
+    unsigned k = last_writer(e, pc, reg);
+    if (!k || depth > 8) return 0;
+    uint64_t j = *(const uint64_t *)(e->base + (size_t)k * 8);
+    int o = decode(j);
+    if (o == MXOP_MOV_cbuf) {
+        if (MXB(j, 34, 5) != 2 || *n >= 2) return 0;
+        w[(*n)++] = (int)MXB(j, 20, 14);
+        return 1;
+    }
+    if (o == MXOP_MOV_reg) return handle_words(e, k, MXB(j, 20, 8), depth + 1, w, n);
+    if ((o == MXOP_LOP_cbuf || o == MXOP_LOP_reg) && MXB(j, 41, 2) == 1 && !MXB(j, 39, 2)) {
+        if (!handle_words(e, k, MXB(j, 8, 8), depth + 1, w, n)) return 0;
+        if (o == MXOP_LOP_reg) return handle_words(e, k, MXB(j, 20, 8), depth + 1, w, n);
+        if (MXB(j, 34, 5) != 2 || *n >= 2) return 0;
+        w[(*n)++] = (int)MXB(j, 20, 14);
+        return 1;
+    }
+    return 0;
+}
 /* Unidade do texto para o handle que está em `reg` na instrução `pc`; -1 (e a tradução falha) se o padrão não bate. */
 static int sep_unit(Mx *e, unsigned pc, unsigned reg, const char *opname) {
-    unsigned k = last_writer(e, pc, reg);
-    int w[2] = {-1, -1};
-    if (k) {
-        uint64_t j = *(const uint64_t *)(e->base + (size_t)k * 8);
-        int o = decode(j);
-        if (o == MXOP_MOV_cbuf) w[0] = c2_word_of_mov(e, k);
-        else if (o == MXOP_LOP_cbuf && MXB(j, 41, 2) == 1 && !MXB(j, 39, 2) && MXB(j, 34, 5) == 2) {       /* rH = rT | c2[...] */
-            w[0] = c2_word_of_mov(e, last_writer(e, k, MXB(j, 8, 8)));
-            w[1] = (int)MXB(j, 20, 14);
-        } else if (o == MXOP_LOP_reg && MXB(j, 41, 2) == 1 && !MXB(j, 39, 2)) {                              /* rH = rT | rS */
-            w[0] = c2_word_of_mov(e, last_writer(e, k, MXB(j, 8, 8)));
-            w[1] = c2_word_of_mov(e, last_writer(e, k, MXB(j, 20, 8)));
-            if (w[1] < 0) w[0] = -1;
-        }
-    }
+    int w[2] = {-1, -1}, nw = 0;
+    if (!handle_words(e, pc, reg, 0, w, &nw)) { w[0] = w[1] = -1; }
     int tex = -1, smp = 255;
     for (int n = 0; n < 2; n++) {
         if (w[n] < 0) continue;
@@ -1634,11 +1650,11 @@ static void insn(Mx *e, unsigned pc, uint64_t i) {
 
     /* ---- textures */
     case MXOP_TEX: op_tex(e, i); break;
-    case MXOP_TEX_b: case MXOP_TXQ_b: {      /* [stella] handle em registrador: TEX nos bits 20..27, TXQ nos bits 8..15 */
-        int u = sep_unit(e, pc, op == MXOP_TEX_b ? MXB(i, 20, 8) : MXB(i, 8, 8), op == MXOP_TEX_b ? "TEX (b)" : "TXQ (b)");
+    case MXOP_TEX_b: case MXOP_TXQ_b: case MXOP_TLD_b: {      /* [stella] handle em registrador: TEX e TLD nos bits 20..27, TXQ nos bits 8..15 */
+        int u = sep_unit(e, pc, op == MXOP_TXQ_b ? MXB(i, 8, 8) : MXB(i, 20, 8), op == MXOP_TEX_b ? "TEX (b)" : op == MXOP_TLD_b ? "TLD (b)" : "TXQ (b)");
         if (u < 0) break;
         e->bl = 1; e->bl_unit = u;
-        if (op == MXOP_TEX_b) op_tex(e, i); else op_txq(e, i);
+        if (op == MXOP_TEX_b) op_tex(e, i); else if (op == MXOP_TLD_b) op_tld(e, i); else op_txq(e, i);
         e->bl = 0;
         break;
     }
