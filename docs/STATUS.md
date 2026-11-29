@@ -20,7 +20,7 @@ _Última atualização: 2026-11-28 (sessão 1, fim)_
 | 1 | `verify` aceita a build e `convert` gera os ELFs | ✅ | 2026-11-27: `verify: OK — build 1.0.1 / main 97f9664c…`; dump falso → `RECUSADO`; `tests/test_convert.py` → `convert: OK` (4 ELFs, `nnMain @ 0x62df30`) |
 | 2 | `lift` + `compile` + `link` → executável | ✅ | 2026-11-28: `link: ok` — `build/game.dll` 202 MB (752 objetos), `build/witch-time-game.exe` 7,4 MB, `build/wt_glslang.dll` |
 | 3 | Chega em `nnMain` sem crash             | ✅ | 2026-11-28: log `[phase 2] 288 static constructors` → `[phase 3] nnMain` (`build/run.log`); `nnMain` roda centenas de chamadas antes de parar |
-| 4 | Unity inicializa                        | parcial | 2026-11-28: **com o GC desligado** (`WT_GUEST_ENV=GC_DONT_GC=1`) a engine inicializa, roda código C# (exceções lançadas e capturadas), carrega texturas e detecta o idioma; com o GC ligado um objeto vivo é coletado logo no início (ver abaixo) |
+| 4 | Unity inicializa                        | ✅ | 2026-11-28: com o GC ligado a engine inicializa, roda C# (exceções capturadas), faz coletas, lê as tabelas do jogo e o catálogo de Addressables e entra no laço principal (`build/run.log`) |
 | 5 | Primeiro frame via Vulkan               | — | |
 | 6 | Logos / título com áudio                | — | |
 | 7 | Controle do Mario no mapa               | — | |
@@ -160,6 +160,8 @@ O que foi resolvido, na ordem em que o boot parou:
 
 | 12 | `UNTRANSLATED INSTRUCTION 0x0ea0ac02` | ~1 480 instruções NEON/CRC sem regra no lifter | 12 formas novas (tabela abaixo); helpers em `runtime/rt_stella.h`; `lift` + `compile` de novo (6m33s) |
 | 13 | 14 imports sem handler (`TimedAcquireSemaphore` girando 2,9 M de vezes) | faltavam no runtime herdado | `TimedAcquireSemaphore`, `GetThreadCoreMask`, API C `nnos*` (repasse para o nome C++), `nnsslInitialize`, `nn::vi::GetDisplayVsyncEvent` |
+| 14 | objeto vivo liberado pelo GC (`HOST EXCEPTION` lendo `0x56a` em código C#) | o GC da Unity lê a pilha e o id da thread direto da `nn::os::ThreadType` (`+0x50` base, `+0x58` tamanho, `+0x1b0` id; `main 0x11082ec`, `0x1108064`); o runtime herdado não preenchia esses campos, então o id 0 = "sem thread" e nenhuma pilha era varrida | `os_thread_publish()` preenche os campos; `SuspendThread` / `ResumeThread` / `GetThreadSuspendCount` / `GetThreadContext` implementados com **pontos seguros** (a thread só para ao sair de um handler, quando o `Ctx` está completo) |
+| 15 | `stat`, `nn::diag::GetBacktrace`, `nn::oe::GetProgramTotalActiveTime` sem handler → exceção C# e leitura de nulo | faltavam | `stat` sobre os handlers de `nn::fs`; backtrace seguindo a cadeia de `x29`; relógio |
 
 **Instruções acrescentadas ao lifter** (decodificação conferida contra o desmontador do LLVM; semântica testada em `tests/test_rt_stella.c`):
 
@@ -178,54 +180,51 @@ Depois disso o lift não deixa nenhuma instrução real sem tradução: sobram 1
 dados do cabeçalho. Limite do teste: `tools/lifter-check` (comparação contra o Unicorn) não compila aqui — o
 `bindgen` pede `libclang.dll`, que o llvm-mingw não traz. Os helpers foram testados só com valores calculados à mão.
 
-**Onde está parado agora — o coletor de lixo libera objetos vivos**
 
-Com o GC ligado (comportamento normal):
-```
-HOST EXCEPTION lendo 0x56a em f_7101a38850 (hipótese: Thread.get_ManagedThreadId), chamado de f_71017a2320
-```
-Evidência (despejos com `WT_CRASH_DUMP=@endereço:n`):
-- a Unity guarda dados por thread numa tabela própria de 64 ponteiros (slot 0 do `nn::os`, `main 0x214c70`); o
-  índice 5 da thread principal aponta para o objeto `0x146a99f60` (íntegro, ponteiro de classe válido);
-- o campo `+0x10` dele aponta para `0x146a9ce40`, cujos primeiros 0x60 bytes estão **zerados**, e logo depois
-  começa outro objeto — a memória foi liberada e reaproveitada;
-- com `WT_GUEST_ENV=GC_DONT_GC=1` (o Boehm lê essa variável no `GC_init`) a falha desaparece e o jogo avança muito.
+**Onde está parado agora — o laço principal roda; faltam `setjmp` e shaders**
 
-Conclusão: o GC roda uma coleta e não enxerga a referência ao objeto. **Hipóteses** para a raiz que falta (nenhuma
-confirmada):
-1. registradores: valores que no console estariam em `x19..x28` ou na pilha do jogo podem ficar, no código
-   traduzido, em registradores/pilha do HOST (o clang guarda `c->x[n]` onde quiser entre chamadas) — o `_setjmp`
-   atual só copia o `Ctx`;
-2. pilha: o GC só pergunta a base da pilha uma vez (`GetCurrentStackInfo`, `main 0x9be24`), na thread principal; a
-   inicialização do IL2CPP roda numa thread auxiliar de pilha grande (`f_7100043a04`), que pode não ser varrida;
-3. raízes estáticas (`.data`/`.bss` do `main`): ainda não achei onde o GC as registra no Switch.
-O jogo importa `nn::os::SuspendThread` / `ResumeThread` / `GetThreadContext` (a "parada do mundo" do GC) e
-**nenhum** tem handler; ainda não foram chamados. `GetThreadContext` terá de devolver o `Ctx` da thread, não o
-contexto do host.
+Com o GC ligado (sem nenhuma opção de diagnóstico) o jogo: inicializa o IL2CPP, roda C#, faz coletas com parada do
+mundo (trace: `SuspendThread` → `GetThreadContext` → `ResumeThread`, nunca caiu no plano B), lê as próprias tabelas
+(`stat(rom:/Data/StreamingAssets/data_tbl/command_menu.tbl) -> arquivo`), abre o catálogo de Addressables
+(`aa/catalog.json`), consulta controle e tela de toque a cada quadro e envia comandos de desenho.
 
-Com o GC desligado (só diagnóstico), a parada seguinte é:
+Renderizador Vulkan (padrão) — para no primeiro draw:
 ```
-import "stat" was called without a handler            (main 0x71000403a4)
-nn::diag::GetBacktrace e nn::oe::GetProgramTotalActiveTime sem handler
-unwind: throw #1..#3 of Il2CppExceptionWrapper ... handler in main   (exceções C# capturadas: o unwinder funciona)
-HOST EXCEPTION lendo 0x18 em f_7101a062b0
+nvn_vk: program #12 fragment stage: machine code not translated: instruction TEX (b) (deba0040a0670001) at word 13
+nvn_vk: NOT IMPLEMENTED in the Vulkan back end: a draw whose vertex, fragment or tessellation stage could not be translated
 ```
-Antes disso: texturas carregadas (`nvn_gl: packaged texture layout ...`), `GetDesiredLanguage: "pt-BR" -> "en-US"`.
+Renderizador OpenGL herdado (`tools/run.sh 30 WT_RENDERER=gl`) — pula os draws sem shader e segue:
+```
+nvn_gl: frame 1: 0 draws (3 skipped), 4 clears      ...      display: 13 frames presented
+setjmp: call site is not the `cbnz w0; mov x0,x19; mov x1,x21; blr x20` pattern this port can run (guest caller 0x7100fa29c0)
+```
+Ou seja: 13 quadros apresentados, mas **vazios** (só limpezas de tela) — ainda não conta como marco 5.
 
-Outras pendências visíveis no log:
-- **Shaders**: o tradutor Maxwell→GLSL não conhece `TXQ (b)` e `TEX (b)` (7 fragment shaders) nem o caso
-  "texture handle at constant buffer" (compute).
+Pendências, em ordem de bloqueio:
+- **`setjmp` / `longjmp`** de verdade: o runtime herdado só aceita um formato de chamada (o do Lua no Smash); o
+  nosso jogo chama `setjmp` em `main 0xfa29c0` (hipótese: decodificador de imagem, libpng/libjpeg) com outro formato.
+- **Shaders**: o tradutor Maxwell→GLSL não conhece `TEX (b)` e `TXQ (b)` (as formas "bindless", com o handle da
+  textura vindo de um constant buffer) nem "texture handle at constant buffer word 72" (compute). Dos 51 programas
+  recebidos, 2 estágios traduziram.
+- **Entrada**: `nn::hid::GetNpadStates(NpadFullKeyState*, int, const uint&)` e `GetTouchScreenStates<16>` sem handler
+  (chamados todo quadro; hoje devolvem 0 estados).
 - **NVN**: `nvnCommandBufferSetControlMemoryCallbackEnabled` e `nvnCommandBufferSetProvokingVertexMode` sem
-  implementação.
+  implementação (obtidos, ainda não chamados).
 - `FreeAddressRegion` recebe o endereço alinhado, não a base da reserva: o `VirtualFree` falha em silêncio.
 
-Ferramentas de depuração (`[stella]`, em `runtime/hostrt.c` e `runtime/stella_imports.c`):
+Limites conhecidos do suporte ao GC (comentados em `runtime/os_threads.c`):
+- uma thread que fique ~100 ms sem chamar nenhum import é congelada pelo Windows (plano B) e o `Ctx` pode estar
+  atrasado; o log avisa (`[stella] GC: thread ... parada fora de um ponto seguro`). Não aconteceu até aqui;
+- depois de uma exceção C++ a thread pode constar como "segura" até o import seguinte;
+- o layout de `ThreadContextInfo` além dos campos que o GC lê é hipótese.
+
+Ferramentas de depuração e análise (`[stella]`):
+- `tools/disasm.py`: desmonta um trecho do `main` com o nome dos imports em cada chamada, e lista quem chama um import
+  (`--callers`). Foi assim que o código de parada do mundo do GC foi achado;
 - numa violação de acesso, o relatório diz de quem é a memória (região e, se for o heap do host, o bloco mais próximo);
 - `WT_CRASH_DUMP="21:4,@7103a9e8c8:2"`: despeja N palavras a partir de `xR` ou de um endereço absoluto;
 - `WT_TRACE_RET=lo:hi` (hex): lista os imports que devolvem endereço na faixa;
 - `WT_GUEST_ENV="NOME=valor;..."`: variáveis de ambiente visíveis ao jogo (`getenv`), p.ex. `GC_DONT_GC=1`.
-Para desmontar o jogo sem Ghidra: extrair o `.text` de `targets/exefs/main.elf` (offset `0x1000`) e usar
-`llvm-objcopy -I binary -O elf64-littleaarch64` + `llvm-objdump -d` (o `llvm-objdump` recusa os nossos ELFs).
 
 Pontos a revisar depois (atalhos conscientes, todos comentados no código):
 `IsMounted` só conhece `rom`; `GetRamDiskBufferSize` e `NotNullImpl` são
@@ -264,10 +263,9 @@ Nada foi compilado ainda (marco 2 continua aberto).
 
 ## Próximos 3 passos
 
-1. **GC**: descobrir por que a coleta não vê objetos vivos. Começar medindo (`WT_GUEST_ENV=GC_PRINT_STATS=1`),
-   conferir o que `_setjmp` + varredura de pilha realmente cobrem no código traduzido e implementar
-   `SuspendThread` / `ResumeThread` / `GetThreadContext` sobre o `Ctx`. É o bloqueio real do marco 4.
-2. Em paralelo, com `GC_DONT_GC=1`: `stat`, `GetBacktrace`, `GetProgramTotalActiveTime` e a falha em
-   `f_7101a062b0`, até o primeiro frame (marco 5); tradutor de shaders `TXQ (b)` / `TEX (b)` e as 2 funções NVN.
-3. Capítulos 4 (lifter: as instruções NEON e a preempção de símbolos) e 5 (HLE: `memalign` e o GC) — continuam
-   devendo. Tornar o `lifter-check` utilizável (precisa de `libclang.dll`).
+1. `setjmp` / `longjmp` genéricos no runtime (salvar `x19..x30`, `sp`, `d8..d15` e desfazer a pilha do host até o
+   ponto do `setjmp`), começando por entender o chamador em `main 0xfa29c0` com `tools/disasm.py`.
+2. Tradutor de shaders: `TEX (b)` / `TXQ (b)` (texturas "bindless") — é o que separa do primeiro quadro com imagem
+   (marco 5). Junto: `GetNpadStates` / `GetTouchScreenStates` e as 2 funções NVN.
+3. Capítulos 4 (lifter: instruções NEON, preempção de símbolos) e 5 (HLE: `memalign`, GC e pontos seguros) — o
+   material está todo nesta página e continua devendo. Tornar o `lifter-check` utilizável (precisa de `libclang.dll`).

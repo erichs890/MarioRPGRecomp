@@ -124,3 +124,15 @@ Alterações em arquivos copiados (marcadas `[stella]`):
 - `runtime/stella_imports.c` (próprio): API C `nnos*`, `nnsslInitialize`, `GetDisplayVsyncEvent`, `getenv` com
   `WT_GUEST_ENV` (depuração).
 - Arquivo novo (próprio): `tests/test_rt_stella.c`.
+
+### 2026-11-28 — suporte ao GC do IL2CPP e imports do laço principal
+
+- `runtime/os_threads.c`: campos da `ThreadType` que o GC do jogo lê (`os_thread_publish`), `SuspendThread`,
+  `ResumeThread`, `GetThreadSuspendCount`, `GetThreadContext`, e os pontos seguros `os_gc_enter_host` /
+  `os_gc_leave_host` (campos novos em `Obj`).
+- `runtime/hostrt.c`: cada handler de import roda entre `os_gc_enter_host` e `os_gc_leave_host`; `call_guest` faz o
+  inverso quando chamado de dentro de um handler.
+- `runtime/sdklift_rt.c`: o mesmo em `sdk_host_call`.
+- `runtime/boot.c`: `os_main_thread_publish()` depois de criar a pilha principal.
+- `runtime/stella_imports.c` (próprio): `stat`, `nn::diag::GetBacktrace`, `nn::oe::GetProgramTotalActiveTime`.
+- Arquivo novo (próprio): `tools/disasm.py`.
