@@ -294,4 +294,6 @@ static inline void v_ielem(V128 *d, const V128 *n, uint64_t y, int op, int es, i
     *d = r;
 }
 
+#include "rt_stella.h"   /* [stella] helpers das instrucoes que o Super Mario RPG usa a mais */
+
 #endif

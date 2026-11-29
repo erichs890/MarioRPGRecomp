@@ -110,3 +110,17 @@ Alterações em arquivos copiados (marcadas `[stella]`):
 - `runtime/hostrt.c`: no relatório de violação de acesso, região de memória e
   bloco do heap do host; `WT_CRASH_DUMP` e `WT_TRACE_RET` (só depuração).
 - `runtime/stella_imports.c` (próprio): `memalign` pelo alocador do jogo.
+
+### 2026-11-28 — instruções NEON/CRC que faltavam e imports do boot
+
+- Arquivo novo (próprio): `runtime/rt_stella.h`, incluído no fim de `runtime/rt_ext.h`. Helpers de
+  `SMAXP/SMINP/UMAXP/UMINP`, `FMAXP/FMINP/FMAXNMP/FMINNMP`, `FCVTN{2}/FCVTL{2}`, comparações com zero,
+  `REV32/REV16`, `ADDHN/SUBHN/RADDHN/RSUBHN{2}`, `SRI/SLI`, `CRC32*`.
+- `tools/wtbuild/src/lifter/mod.rs`: regras `[stella]` para essas instruções;
+  `testdata/golden/lift_words.sha256` regenerado.
+- `runtime/os_threads.c`: `TimedAcquireSemaphore`, `GetThreadCoreMask`, `SetThreadNamePointer`.
+- `runtime/display.c`: `display_set_vsync_event()` (o evento de vsync do jogo não tinha quem o registrasse).
+- `runtime/hostrt.c`: `WT_CRASH_DUMP` aceita endereço absoluto (`@hex:n`).
+- `runtime/stella_imports.c` (próprio): API C `nnos*`, `nnsslInitialize`, `GetDisplayVsyncEvent`, `getenv` com
+  `WT_GUEST_ENV` (depuração).
+- Arquivo novo (próprio): `tests/test_rt_stella.c`.

@@ -212,6 +212,81 @@ static void c_posix_memalign(Ctx *c) {          /* (void **out, alignment, size)
  * HIPÓTESE (não conferida no SDK): no console o memalign do SDK termina no aligned_alloc exportado pelo main, como
  * malloc/free; por isso encaminhamos para ele. */
 static void c_memalign(Ctx *c) { RET(game_aligned_alloc(c, A0, A1)); }
+/* ------------------------------------------------------------------------------------------------------------------
+ * API C do nn::os (nnosXxx). No sdk cada nnosXxx é só um salto para a função C++ de mesmos argumentos (observação do
+ * runtime herdado, nnmisc.c), então o handler apenas repassa para o handler do nome C++. Quem usa esta API no jogo é
+ * código C de terceiros dentro do player (chamadas a partir de main 0x710106ed98..., perto do nnsslInitialize).
+ * FWD procura o handler na primeira chamada; se o nome C++ não tiver handler, para com uma mensagem clara. */
+static ImportFn stella_forward(Ctx *c, const char *name) {
+    ImportFn f = import_lookup_any(name);
+    if (!f) { printf("stella_imports: falta handler para %s (usado por um nnosXxx)\n", name); guest_trap("nnos wrapper without a C++ handler", c->x[30] - 4); }
+    return f;
+}
+#define FWD(fn, target) static void fn(Ctx *c) { static ImportFn f; if (!f) f = stella_forward(c, target); f(c); }
+#define NNOS(n) "_ZN2nn2os" n
+FWD(nnos_GetCurrentThread, NNOS("16GetCurrentThreadEv"))
+FWD(nnos_GetThreadPriority, NNOS("17GetThreadPriorityEPKNS0_10ThreadTypeE"))
+FWD(nnos_CreateThread, NNOS("12CreateThreadEPNS0_10ThreadTypeEPFvPvES3_S3_mi"))
+FWD(nnos_StartThread, NNOS("11StartThreadEPNS0_10ThreadTypeE"))
+FWD(nnos_WaitThread, NNOS("10WaitThreadEPNS0_10ThreadTypeE"))
+FWD(nnos_DestroyThread, NNOS("13DestroyThreadEPNS0_10ThreadTypeE"))
+FWD(nnos_GetThreadCoreMask, NNOS("17GetThreadCoreMaskEPiPmPKNS0_10ThreadTypeE"))
+FWD(nnos_SetThreadCoreMask, NNOS("17SetThreadCoreMaskEPNS0_10ThreadTypeEim"))
+FWD(nnos_SetThreadNamePointer, NNOS("20SetThreadNamePointerEPNS0_10ThreadTypeEPKc"))
+FWD(nnos_SleepThread, NNOS("11SleepThreadENS_8TimeSpanE"))
+FWD(nnos_InitializeMutex, NNOS("15InitializeMutexEPNS0_9MutexTypeEbi"))
+FWD(nnos_FinalizeMutex, NNOS("13FinalizeMutexEPNS0_9MutexTypeE"))
+FWD(nnos_LockMutex, NNOS("9LockMutexEPNS0_9MutexTypeE"))
+FWD(nnos_UnlockMutex, NNOS("11UnlockMutexEPNS0_9MutexTypeE"))
+FWD(nnos_InitializeEvent, NNOS("15InitializeEventEPNS0_9EventTypeEbNS0_14EventClearModeE"))
+FWD(nnos_FinalizeEvent, NNOS("13FinalizeEventEPNS0_9EventTypeE"))
+FWD(nnos_SignalEvent, NNOS("11SignalEventEPNS0_9EventTypeE"))
+FWD(nnos_WaitEvent, NNOS("9WaitEventEPNS0_9EventTypeE"))
+
+/* nnsslInitialize() -> Result. Biblioteca de SSL do sistema; o jogo a inicializa junto com a rede. Não há rede aqui:
+ * devolvemos sucesso para a inicialização seguir. As outras nnssl* continuam sem handler de propósito — se o jogo
+ * tentar abrir uma conexão de verdade, queremos ver a parada, não fingir. */
+static void ssl_Initialize(Ctx *c) { RET(0); }
+
+/* Result nn::vi::GetDisplayVsyncEvent(nn::os::SystemEventType *outEvent, nn::vi::Display *)
+ * O jogo recebe um evento que o sistema sinaliza a cada vsync (60 Hz) e o espera numa thread própria para contar
+ * quadros. Criamos o evento no modelo do host e o entregamos ao relógio de refresh de display.c.
+ * HIPÓTESE: o evento é de limpeza automática (cada espera consome um sinal), como no runtime herdado. */
+void os_init_event(uint64_t key, int autoclear);        /* os_threads.c */
+void display_set_vsync_event(uint64_t key);             /* display.c */
+static void vi_GetDisplayVsyncEvent(Ctx *c) {
+    os_init_event(A0, 1);
+    display_set_vsync_event(A0);
+    RET(0);
+}
+
+/* char *getenv(name). No console não há variáveis de ambiente: a resposta normal é NULL (como o handler herdado).
+ * Ajuda de DEPURAÇÃO: WT_GUEST_ENV="NOME=valor;OUTRO=valor" no host faz o jogo enxergar essas variáveis. Serve para
+ * ligar as opções de diagnóstico que as bibliotecas dentro do jogo já têm (o GC Boehm do IL2CPP lê GC_DONT_GC,
+ * GC_PRINT_STATS, GC_INITIAL_HEAP_SIZE...). Sem WT_GUEST_ENV o comportamento é o do console. */
+static void c_getenv(Ctx *c) {
+    static char buf[1024]; static int init;
+    if (!init) { const char *e = getenv("WT_GUEST_ENV"); if (e) snprintf(buf, sizeof buf - 1, "%s", e); init = 1; }
+    const char *name = STRP(0);
+    size_t n = strlen(name);
+    for (char *p = buf; *p; ) {
+        char *end = strchr(p, ';');
+        if (strncmp(p, name, n) == 0 && p[n] == '=') {
+            /* o valor devolvido precisa continuar válido: copiamos para uma gaveta que nunca é liberada */
+            static char vals[8][128]; static int used;
+            char *v = vals[used++ & 7];
+            size_t len = end ? (size_t)(end - (p + n + 1)) : strlen(p + n + 1);
+            if (len > 127) len = 127;
+            memcpy(v, p + n + 1, len); v[len] = 0;
+            printf("[stella] getenv(%s) -> %s (WT_GUEST_ENV)\n", name, v);
+            RET((uint64_t)(uintptr_t)v);
+            return;
+        }
+        if (!end) break;
+        p = end + 1;
+    }
+    RET(0);
+}
 static void c_puts(Ctx *c) { printf("[jogo] %s\n", STRP(0)); RET(0); }
 static void c_fputc(Ctx *c) { putchar((int)A0); RET(A0 & 0xff); }
 static void m_ldexp(Ctx *c) { double r = ldexp(D0, (int)A0); vzero(&c->v[0]); D0 = r; }
@@ -335,6 +410,15 @@ static const ImportDef stella_imports[] = {
     {"hypot", m_hypot}, {"scalbn", m_scalbn}, {"ilogb", m_ilogb},
     {"isspace", c_isspace}, {"isalpha", c_isalpha}, {"towlower", c_towlower}, {"strlcpy", c_strlcpy},
     {"strpbrk", c_strpbrk}, {"strtod", c_strtod}, {"strdup", c_strdup}, {"posix_memalign", c_posix_memalign}, {"memalign", c_memalign},
+    {"nnosGetCurrentThread", nnos_GetCurrentThread}, {"nnosGetThreadPriority", nnos_GetThreadPriority},
+    {"nnosCreateThread", nnos_CreateThread}, {"nnosStartThread", nnos_StartThread}, {"nnosWaitThread", nnos_WaitThread},
+    {"nnosDestroyThread", nnos_DestroyThread}, {"nnosGetThreadCoreMask", nnos_GetThreadCoreMask},
+    {"nnosSetThreadCoreMask", nnos_SetThreadCoreMask}, {"nnosSetThreadNamePointer", nnos_SetThreadNamePointer},
+    {"nnosSleepThread", nnos_SleepThread}, {"nnosInitializeMutex", nnos_InitializeMutex}, {"nnosFinalizeMutex", nnos_FinalizeMutex},
+    {"nnosLockMutex", nnos_LockMutex}, {"nnosUnlockMutex", nnos_UnlockMutex}, {"nnosInitializeEvent", nnos_InitializeEvent},
+    {"nnosFinalizeEvent", nnos_FinalizeEvent}, {"nnosSignalEvent", nnos_SignalEvent}, {"nnosWaitEvent", nnos_WaitEvent},
+    {"nnsslInitialize", ssl_Initialize}, {"getenv", c_getenv},
+    {"_ZN2nn2vi20GetDisplayVsyncEventEPNS_2os15SystemEventTypeEPNS0_7DisplayE", vi_GetDisplayVsyncEvent},
     {"puts", c_puts}, {"fputc", c_fputc}, {"ldexp", m_ldexp}, {"ldexpf", m_ldexpf},
     {"ceilf", m_ceilf}, {"fabsf", m_fabsf}, {"floorf", m_floorf}, {"nearbyintf", m_nearbyintf},
     {"srand48", c_srand48}, {"lrand48", c_lrand48},

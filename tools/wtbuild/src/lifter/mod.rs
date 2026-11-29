@@ -1008,6 +1008,12 @@ impl Fn {
                             _ => set(rd, sf, &format!("ror{}({}, {})", size, a, amt)),
                         })
                     }
+                    // [stella] CRC32B/H/W/X (opcode 0100ss) and CRC32CB/CH/CW/CX (0101ss): rt_stella.h crc32_arm.
+                    // The accumulator is always Wn; the value is Wm, or Xm for the 8-byte form (which has sf = 1).
+                    16..=23 if sf == (opcode & 3 == 3) => {
+                        let poly = if opcode & 4 != 0 { "0x82F63B78u" } else { "0xEDB88320u" };
+                        Ok(set(rd, false, &format!("crc32_arm({}, {}, {}, {})", r(rn, false), r(rm, sf), 1 << (opcode & 3), poly)))
+                    }
                     _ => un("dp2"),
                 };
             }
@@ -1374,6 +1380,10 @@ impl Fn {
                 // three registers, same type
                 let opc = bits(w, 15, 11);
                 if opc >= 0x18 {
+                    // [stella] FMAXP / FMINP (opcode 11110) and FMAXNMP / FMINNMP (11000), vector: rt_stella.h
+                    if u == 1 && matches!(opc, 0x1e | 0x18) && !scalar {
+                        return Ok(format!("v_fmaxminp({}, {}, {}, {}, {}, {}, {});", v(rd), v(rn), v(rm), szb, fcount(), a, (opc == 0x18) as u32));
+                    }
                     let op = match (u, a, opc) {
                         (0, 0, 0x1a) => "F_ADD",
                         (0, 1, 0x1a) => "F_SUB",
@@ -1449,6 +1459,10 @@ impl Fn {
                     if (u, opc) == (0, 0x17) && !scalar {
                         return Ok(format!("v_addp({}, {}, {}, {}, {});", v(rd), v(rn), v(rm), size, q));
                     }
+                    // [stella] SMAXP / UMAXP (opcode 10100), SMINP / UMINP (10101): rt_stella.h
+                    if matches!(opc, 0x14 | 0x15) && !scalar && size < 3 {
+                        return Ok(format!("v_maxminp({}, {}, {}, {}, {}, {}, {});", v(rd), v(rn), v(rm), size, q, u, (opc == 0x15) as u32));
+                    }
                     return un("simd-i3");
                 };
                 return Ok(format!("v_i3v({}, {}, {}, {}, {}, {});", v(rd), v(rn), v(rm), op, size, icount(size)));
@@ -1510,6 +1524,29 @@ impl Fn {
                 if matches!(opc, 0x02 | 0x06) && !scalar && size < 3 {
                     return Ok(format!("v_addlp({}, {}, {}, {}, {}, {});", v(rd), v(rn), size, u, q, (opc == 0x06) as u32));
                 }
+                // [stella] rt_stella.h: FCVTN{2} / FCVTL{2}, integer compares against zero, REV32 / REV16
+                if u == 0 && a == 0 && matches!(opc, 0x16 | 0x17) && !scalar {
+                    let f = if opc == 0x16 { "v_fcvtn" } else { "v_fcvtl" };
+                    return Ok(format!("{}({}, {}, {}, {});", f, v(rd), v(rn), szb, q));
+                }
+                let cmp0 = match (u, opc) {
+                    (0, 0x08) => Some("C0_GT"),
+                    (1, 0x08) => Some("C0_GE"),
+                    (1, 0x09) => Some("C0_LE"),
+                    (0, 0x0a) => Some("C0_LT"),
+                    _ => None,
+                };
+                if let Some(kind) = cmp0 {
+                    if !scalar || size == 3 {
+                        return Ok(format!("v_cmp0({}, {}, {}, {}, {});", v(rd), v(rn), kind, size, icount(size)));
+                    }
+                }
+                if (u, opc) == (1, 0x00) && !scalar && size < 2 {
+                    return Ok(format!("v_rev({}, {}, {}, {}, {});", v(rd), v(rn), size, icount(size), 4 >> size));
+                }
+                if (u, opc) == (0, 0x01) && !scalar && size == 0 {
+                    return Ok(format!("v_rev({}, {}, 0, {}, 2);", v(rd), v(rn), icount(0)));
+                }
                 let op = match (u, opc) {
                     (1, 0x05) => "I1_NOT",
                     (0, 0x05) => "I1_CNT",
@@ -1548,6 +1585,10 @@ impl Fn {
                 };
                 if let Some(op) = op {
                     return Ok(format!("v_long3({}, {}, {}, {}, {}, {}, {});", v(rd), v(rn), v(rm), op, size, u, q));
+                }
+                // [stella] ADDHN / RADDHN (opcode 0100), SUBHN / RSUBHN (0110), and their "2" forms: rt_stella.h
+                if matches!(bits(w, 15, 12), 4 | 6) {
+                    return Ok(format!("v_addhn({}, {}, {}, {}, {}, {}, {});", v(rd), v(rn), v(rm), size, q, (bits(w, 15, 12) == 6) as u32, u));
                 }
                 if bits(w, 15, 12) < 4 {
                     return Ok(format!(
@@ -1761,6 +1802,11 @@ impl Fn {
                 u,
                 icount(es)
             ));
+        }
+        // [stella] SRI (U = 1, opcode 01000) and SLI (U = 1, opcode 01010), vector and scalar (D only): rt_stella.h
+        if u != 0 && matches!(opc, 0x08 | 0x0a) && (!scalar || es == 3) {
+            let (f, sh) = if opc == 0x08 { ("v_sri", right) } else { ("v_sli", left) };
+            return Ok(format!("{}({}, {}, {}, {}, {});", f, v(rd), v(rn), sh, es, icount(es)));
         }
         un("simd-shift")
     }

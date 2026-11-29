@@ -512,6 +512,35 @@ static void sem_release(Ctx *c) {
     WakeConditionVariable(&o->cv);
     LeaveCriticalSection(&o->cs);
 }
+/* [stella] bool nn::os::TimedAcquireSemaphore(SemaphoreType *, TimeSpan timeout): como AcquireSemaphore, mas desiste
+ * depois de `timeout` nanossegundos e devolve false. As threads de trabalho da Unity dormem aqui esperando tarefas;
+ * sem handler a chamada voltava na hora com 0 e a thread girava em falso (2,9 milhoes de chamadas em 40 s). */
+static void sem_timed_acquire(Ctx *c) {
+    Obj *o = obj(A0);
+    int64_t ns = (int64_t)A1;
+    LARGE_INTEGER fq, t0, t1;
+    QueryPerformanceFrequency(&fq); QueryPerformanceCounter(&t0);
+    int got = 0;
+    EnterCriticalSection(&o->cs);
+    for (;;) {
+        if (o->count > 0) { o->count--; got = 1; break; }
+        QueryPerformanceCounter(&t1);
+        int64_t left = ns - (int64_t)((double)(t1.QuadPart - t0.QuadPart) * 1e9 / (double)fq.QuadPart);
+        if (left <= 0) break;
+        SleepConditionVariableCS(&o->cv, &o->cs, ns_to_ms(left));      /* acorda no Release ou no fim do prazo; o laco confere de novo */
+    }
+    LeaveCriticalSection(&o->cs);
+    RET(got);
+}
+/* [stella] void nn::os::GetThreadCoreMask(int *outIdealCore, Bit64 *outMask, const ThreadType *): devolve o que
+ * SetThreadCoreMask / CreateThread guardaram (os ponteiros de saida podem ser nulos). */
+static Obj *thread_obj(uint64_t key);
+static void os_GetThreadCoreMask(Ctx *c) {
+    Obj *o = thread_obj(A2);
+    if (A0) wr32(A0, (uint32_t)o->ideal_core);
+    if (A1) wr64(A1, o->core_mask);
+}
+
 /* [Recomps#1] ReleaseSemaphore(SemaphoreType *, int count): our game's form (the R2 boot deadlocked on it: the job system
  * [game 0x7100dae148] releases n at once while the main thread waits in AcquireSemaphore [0x7100dae18c]). Same rule as
  * above, n times; every waiter is woken because several may now proceed. */
@@ -663,6 +692,9 @@ static const ImportDef thread_imports[] = {
     {OS("19InitializeSemaphoreEPNS0_13SemaphoreTypeEii"), sem_init}, {OS("17FinalizeSemaphoreEPNS0_13SemaphoreTypeE"), nothing},
     {OS("16AcquireSemaphoreEPNS0_13SemaphoreTypeE"), sem_acquire}, {OS("16ReleaseSemaphoreEPNS0_13SemaphoreTypeE"), sem_release},
     {OS("16ReleaseSemaphoreEPNS0_13SemaphoreTypeEi"), sem_release_n},          /* [Recomps#1] */
+    {OS("21TimedAcquireSemaphoreEPNS0_13SemaphoreTypeENS_8TimeSpanE"), sem_timed_acquire},      /* [stella] */
+    {OS("17GetThreadCoreMaskEPiPmPKNS0_10ThreadTypeE"), os_GetThreadCoreMask},                  /* [stella] */
+    {OS("20SetThreadNamePointerEPNS0_10ThreadTypeEPKc"), os_SetThreadName},                     /* [stella] */
     {OS("19InitializeMultiWaitEPNS0_13MultiWaitTypeE"), mw_init}, {OS("17FinalizeMultiWaitEPNS0_13MultiWaitTypeE"), nothing},
     {OS("25InitializeMultiWaitHolderEPNS0_19MultiWaitHolderTypeEPNS0_9EventTypeE"), mw_holder_init},
     {OS("23FinalizeMultiWaitHolderEPNS0_19MultiWaitHolderTypeE"), nothing},

@@ -30,6 +30,9 @@ volatile LONG64 g_prof15_frame;                       /* presented frames, read 
 void nvn_gl_start(void *hwnd);                        /* nvn_gl.c */
 void nvn_gl_report(FILE *out);
 static uint64_t g_vsync_event;
+/* [stella] nn::vi::GetDisplayVsyncEvent (stella_imports.c) entrega aqui o evento do jogo; o relogio de refresh abaixo o
+ * sinaliza a cada vsync. */
+void display_set_vsync_event(uint64_t key) { g_vsync_event = key; }
 static LARGE_INTEGER g_freq;
 
 /* P3 round 3: ONE refresh clock. The game counts the signals of the vsync event on a thread of its own ("VSync Count

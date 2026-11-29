@@ -18,7 +18,8 @@ B2recomp, ssbu-recomp, suyu, stb, AMD FidelityFX e demais terceiros — está
 reproduzido sem alterações em
 [`docs/NOTICE-witch-time.md`](docs/NOTICE-witch-time.md).
 
-Arquivos próprios deste projeto: `tools/*.py`, `tools/env.sh`, `tests/test_convert.py`,
+Arquivos próprios deste projeto: `tools/*.py`, `tools/env.sh`, `tools/run.sh`,
+`tools/desinstalar/`, `tests/`, `runtime/stella_imports.c`, `runtime/rt_stella.h`,
 `config/`, `docs/` (exceto `docs/NOTICE-witch-time.md`), sob a mesma licença.
 
 ## Marcas

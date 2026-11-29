@@ -292,10 +292,12 @@ static void dump_guest_registers(void) {
         int r = atoi(spec), n = 4;
         const char *colon = strchr(spec, ':'), *comma = strchr(spec, ',');
         if (colon && (!comma || colon < comma)) n = atoi(colon + 1);
+        uint64_t fixed = spec[0] == '@' ? strtoull(spec + 1, NULL, 16) : 0;      /* "@7103a9e8c8:2": endereco absoluto em hexa */
+        if (fixed) r = 0;
         if (r >= 0 && r < 32) {
-            uint64_t a = c->x[r] & ~7ull;
+            uint64_t a = (fixed ? fixed : c->x[r]) & ~7ull;
             MEMORY_BASIC_INFORMATION mi;
-            printf("  memory at x%d = %llx:", r, (unsigned long long)a);
+            if (fixed) printf("  memory at %llx:", (unsigned long long)a); else printf("  memory at x%d = %llx:", r, (unsigned long long)a);
             for (int i = 0; i < n && i < 64; i++) {
                 uint64_t p = a + 8ull * i;
                 if (!VirtualQuery((void *)(uintptr_t)p, &mi, sizeof mi) || mi.State != MEM_COMMIT || (mi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) { printf(" (unreadable)"); break; }

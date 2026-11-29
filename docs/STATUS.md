@@ -20,7 +20,7 @@ _Última atualização: 2026-11-28 (sessão 1, fim)_
 | 1 | `verify` aceita a build e `convert` gera os ELFs | ✅ | 2026-11-27: `verify: OK — build 1.0.1 / main 97f9664c…`; dump falso → `RECUSADO`; `tests/test_convert.py` → `convert: OK` (4 ELFs, `nnMain @ 0x62df30`) |
 | 2 | `lift` + `compile` + `link` → executável | ✅ | 2026-11-28: `link: ok` — `build/game.dll` 202 MB (752 objetos), `build/witch-time-game.exe` 7,4 MB, `build/wt_glslang.dll` |
 | 3 | Chega em `nnMain` sem crash             | ✅ | 2026-11-28: log `[phase 2] 288 static constructors` → `[phase 3] nnMain` (`build/run.log`); `nnMain` roda centenas de chamadas antes de parar |
-| 4 | Unity inicializa                        | em andamento (adiantado) | 2026-11-28: IL2CPP + GC inicializam; o player cria o device NVN/Vulkan, a janela (3 texturas 1920x1080) e 11 programas de shader; para na 1ª instrução NEON não traduzida (ver abaixo) |
+| 4 | Unity inicializa                        | parcial | 2026-11-28: **com o GC desligado** (`WT_GUEST_ENV=GC_DONT_GC=1`) a engine inicializa, roda código C# (exceções lançadas e capturadas), carrega texturas e detecta o idioma; com o GC ligado um objeto vivo é coletado logo no início (ver abaixo) |
 | 5 | Primeiro frame via Vulkan               | — | |
 | 6 | Logos / título com áudio                | — | |
 | 7 | Controle do Mario no mapa               | — | |
@@ -158,40 +158,74 @@ O que foi resolvido, na ordem em que o boot parou:
 | 10 | o mesmo `StandardAllocator::Free` (causa real) | **preempção de símbolos**: o `~basic_string` do sdk chama `operator delete` pela PLT (`sdk 0x53f27c: bl 0x5bad50`); no console o rtld liga essa PLT ao `_ZdlPv` do **main** (MemoryManager da Unity), mas o `sdklift` seguia a PLT até o `_ZdlPv` do próprio sdk (`b free`) | `sdklift.rs::resolve`: nome que o main define vence a definição do sdk (lê o `.dynsym` de `main.elf`) |
 | 11 | `HOST EXCEPTION` lendo página reservada, dentro de `f_71000a49e0` (laço de marcação do GC Boehm) | o `GET_MEM` do GC é `memalign(0x1000, n)` (`main 0x62cec0`); o handler herdado devolvia memória do `malloc` do Windows, com lixo, que o GC leu como descritores de objeto | `memalign` vai para o `aligned_alloc` do jogo (**hipótese** sobre o que o sdk faz no console) |
 
-**Onde está parado agora** (158 imports alcançados, 14 ainda sem handler):
+| 12 | `UNTRANSLATED INSTRUCTION 0x0ea0ac02` | ~1 480 instruções NEON/CRC sem regra no lifter | 12 formas novas (tabela abaixo); helpers em `runtime/rt_stella.h`; `lift` + `compile` de novo (6m33s) |
+| 13 | 14 imports sem handler (`TimedAcquireSemaphore` girando 2,9 M de vezes) | faltavam no runtime herdado | `TimedAcquireSemaphore`, `GetThreadCoreMask`, API C `nnos*` (repasse para o nome C++), `nnsslInitialize`, `nn::vi::GetDisplayVsyncEvent` |
 
+**Instruções acrescentadas ao lifter** (decodificação conferida contra o desmontador do LLVM; semântica testada em `tests/test_rt_stella.c`):
+
+| Instrução | Ocorrências | Helper |
+|---|---|---|
+| `SMAXP` / `SMINP` / `UMAXP` (e `UMINP`) | 579 | `v_maxminp` |
+| `FMAXP` / `FMINP` (e `FMAXNMP` / `FMINNMP`) | 296 | `v_fmaxminp` |
+| `FCVTN{2}` / `FCVTL{2}` (float↔half, double↔float) | 368 | `v_fcvtn` / `v_fcvtl` |
+| `CMGE` / `CMLT` (e `CMGT` / `CMLE`) contra zero | 35 | `v_cmp0` |
+| `REV32` (e `REV16`) | 28 | `v_rev` |
+| `ADDHN{2}` (e `SUBHN`, `RADDHN`, `RSUBHN`) | 92 | `v_addhn` |
+| `SRI` / `SLI` | 67 | `v_sri` / `v_sli` |
+| `CRC32B` / `CRC32X` (e as demais larguras e `CRC32C*`) | 9 | `crc32_arm` |
+
+Depois disso o lift não deixa nenhuma instrução real sem tradução: sobram 148 `udf` (armadilhas) e 6 palavras de
+dados do cabeçalho. Limite do teste: `tools/lifter-check` (comparação contra o Unicorn) não compila aqui — o
+`bindgen` pede `libclang.dll`, que o llvm-mingw não traz. Os helpers foram testados só com valores calculados à mão.
+
+**Onde está parado agora — o coletor de lixo libera objetos vivos**
+
+Com o GC ligado (comportamento normal):
 ```
-UNTRANSLATED INSTRUCTION at 0x710052561c: 0ea0ac02 (simd-i3)
-guest call stack: f_7100525590 <- f_7100519ae8 <- f_7100519904 <- f_7100516604 <- ... <- f_7100484d90 <- nnMain
+HOST EXCEPTION lendo 0x56a em f_7101a38850 (hipótese: Thread.get_ManagedThreadId), chamado de f_71017a2320
 ```
-Antes disso o log mostra: device NVN sobre Vulkan, `nvn_gl: window with 3
-textures (1920x1080 format 0x38)`, programas de shader #3..#11 recebidos como
-código de máquina Maxwell. Ou seja, a engine já está montando o renderizador.
+Evidência (despejos com `WT_CRASH_DUMP=@endereço:n`):
+- a Unity guarda dados por thread numa tabela própria de 64 ponteiros (slot 0 do `nn::os`, `main 0x214c70`); o
+  índice 5 da thread principal aponta para o objeto `0x146a99f60` (íntegro, ponteiro de classe válido);
+- o campo `+0x10` dele aponta para `0x146a9ce40`, cujos primeiros 0x60 bytes estão **zerados**, e logo depois
+  começa outro objeto — a memória foi liberada e reaproveitada;
+- com `WT_GUEST_ENV=GC_DONT_GC=1` (o Boehm lê essa variável no `GC_init`) a falha desaparece e o jogo avança muito.
 
-Pendências visíveis nesse mesmo log (próximas paradas prováveis):
-- **NEON**: ~1 480 instruções sem tradução no lifter; a primeira alcançada é
-  `0x0ea0ac02` (classe `simd-i3`).
-- **14 imports sem handler** já chamados: `nn::os::TimedAcquireSemaphore`
-  (2,9 milhões de chamadas: alguma thread gira em falso), a API C `nnos*`
-  (`nnosCreateThread`, `nnosStartThread`, `nnosInitializeMutex`,
-  `nnosInitializeEvent`, `nnosWaitEvent`...), `nnsslInitialize`,
-  `nn::vi::GetDisplayVsyncEvent`.
-- **Shaders**: o tradutor Maxwell→GLSL não conhece `TXQ (b)` e `TEX (b)`
-  (7 fragment shaders) nem o caso "texture handle at constant buffer" (compute).
-- **NVN**: `nvnCommandBufferSetControlMemoryCallbackEnabled` e
-  `nvnCommandBufferSetProvokingVertexMode` sem implementação.
-- `FreeAddressRegion` recebe o endereço alinhado (`0x72180000`), não a base da
-  reserva (`0x72150000`): hoje o `VirtualFree` falha em silêncio (vazamento de
-  espaço de endereços, sem efeito funcional). A revisar.
+Conclusão: o GC roda uma coleta e não enxerga a referência ao objeto. **Hipóteses** para a raiz que falta (nenhuma
+confirmada):
+1. registradores: valores que no console estariam em `x19..x28` ou na pilha do jogo podem ficar, no código
+   traduzido, em registradores/pilha do HOST (o clang guarda `c->x[n]` onde quiser entre chamadas) — o `_setjmp`
+   atual só copia o `Ctx`;
+2. pilha: o GC só pergunta a base da pilha uma vez (`GetCurrentStackInfo`, `main 0x9be24`), na thread principal; a
+   inicialização do IL2CPP roda numa thread auxiliar de pilha grande (`f_7100043a04`), que pode não ser varrida;
+3. raízes estáticas (`.data`/`.bss` do `main`): ainda não achei onde o GC as registra no Switch.
+O jogo importa `nn::os::SuspendThread` / `ResumeThread` / `GetThreadContext` (a "parada do mundo" do GC) e
+**nenhum** tem handler; ainda não foram chamados. `GetThreadContext` terá de devolver o `Ctx` da thread, não o
+contexto do host.
 
-Ferramentas de depuração criadas nesta etapa (`runtime/hostrt.c`, `[stella]`):
-- numa violação de acesso, o relatório diz de quem é a memória (região do
-  `VirtualQuery` e, se for o heap do host, o bloco ocupado mais próximo);
-- `WT_CRASH_DUMP="21:4,13:8"`: despeja N palavras a partir do endereço em `xR`;
-- `WT_TRACE_RET=lo:hi` (hex): lista os imports que devolvem endereço na faixa.
-Para desmontar o jogo sem Ghidra: extrair o `.text` de `targets/exefs/main.elf`
-(offset `0x1000`) e usar `llvm-objcopy -I binary -O elf64-littleaarch64` +
-`llvm-objdump -d` (o `llvm-objdump` recusa os nossos ELFs: "invalid section index").
+Com o GC desligado (só diagnóstico), a parada seguinte é:
+```
+import "stat" was called without a handler            (main 0x71000403a4)
+nn::diag::GetBacktrace e nn::oe::GetProgramTotalActiveTime sem handler
+unwind: throw #1..#3 of Il2CppExceptionWrapper ... handler in main   (exceções C# capturadas: o unwinder funciona)
+HOST EXCEPTION lendo 0x18 em f_7101a062b0
+```
+Antes disso: texturas carregadas (`nvn_gl: packaged texture layout ...`), `GetDesiredLanguage: "pt-BR" -> "en-US"`.
+
+Outras pendências visíveis no log:
+- **Shaders**: o tradutor Maxwell→GLSL não conhece `TXQ (b)` e `TEX (b)` (7 fragment shaders) nem o caso
+  "texture handle at constant buffer" (compute).
+- **NVN**: `nvnCommandBufferSetControlMemoryCallbackEnabled` e `nvnCommandBufferSetProvokingVertexMode` sem
+  implementação.
+- `FreeAddressRegion` recebe o endereço alinhado, não a base da reserva: o `VirtualFree` falha em silêncio.
+
+Ferramentas de depuração (`[stella]`, em `runtime/hostrt.c` e `runtime/stella_imports.c`):
+- numa violação de acesso, o relatório diz de quem é a memória (região e, se for o heap do host, o bloco mais próximo);
+- `WT_CRASH_DUMP="21:4,@7103a9e8c8:2"`: despeja N palavras a partir de `xR` ou de um endereço absoluto;
+- `WT_TRACE_RET=lo:hi` (hex): lista os imports que devolvem endereço na faixa;
+- `WT_GUEST_ENV="NOME=valor;..."`: variáveis de ambiente visíveis ao jogo (`getenv`), p.ex. `GC_DONT_GC=1`.
+Para desmontar o jogo sem Ghidra: extrair o `.text` de `targets/exefs/main.elf` (offset `0x1000`) e usar
+`llvm-objcopy -I binary -O elf64-littleaarch64` + `llvm-objdump -d` (o `llvm-objdump` recusa os nossos ELFs).
 
 Pontos a revisar depois (atalhos conscientes, todos comentados no código):
 `IsMounted` só conhece `rom`; `GetRamDiskBufferSize` e `NotNullImpl` são
@@ -230,11 +264,10 @@ Nada foi compilado ainda (marco 2 continua aberto).
 
 ## Próximos 3 passos
 
-1. Implementar no lifter as instruções NEON que faltam (~1 480, começando pela
-   classe `simd-i3`, encoding `0x0ea0ac02`), com testes no `lifter-check`;
-   exige `lift` + `compile` de novo (~9 min).
-2. Handlers para os 14 imports já alcançados (`TimedAcquireSemaphore`, API C
-   `nnos*`, `nnsslInitialize`, `GetDisplayVsyncEvent`) e as 2 funções NVN.
-3. Tradutor de shaders: `TXQ (b)` / `TEX (b)`; depois disso o marco 5 (primeiro
-   frame) fica ao alcance. Em paralelo: capítulos 4 (lifter) e 5 (HLE), que
-   continuam devendo.
+1. **GC**: descobrir por que a coleta não vê objetos vivos. Começar medindo (`WT_GUEST_ENV=GC_PRINT_STATS=1`),
+   conferir o que `_setjmp` + varredura de pilha realmente cobrem no código traduzido e implementar
+   `SuspendThread` / `ResumeThread` / `GetThreadContext` sobre o `Ctx`. É o bloqueio real do marco 4.
+2. Em paralelo, com `GC_DONT_GC=1`: `stat`, `GetBacktrace`, `GetProgramTotalActiveTime` e a falha em
+   `f_7101a062b0`, até o primeiro frame (marco 5); tradutor de shaders `TXQ (b)` / `TEX (b)` e as 2 funções NVN.
+3. Capítulos 4 (lifter: as instruções NEON e a preempção de símbolos) e 5 (HLE: `memalign` e o GC) — continuam
+   devendo. Tornar o `lifter-check` utilizável (precisa de `libclang.dll`).
