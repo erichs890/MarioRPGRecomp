@@ -191,7 +191,7 @@ dados do cabeçalho. Limite do teste: `tools/lifter-check` (comparação contra 
 
 **Onde está parado agora — título, menu e vídeo de abertura aparecem (OpenGL)**
 
-`tools/run.sh 30 WT_RENDERER=gl WT_SHOT=1 WT_SHOT_EVERY=120` (o executável agora é `build/mario-rpg-recomp.exe`):
+`tools/run.sh 30 WT_RENDERER=gl WT_SHOT=1 WT_SHOT_EVERY=120` (o executável agora é `build/mario-rpg-recomp.exe`; para jogar numa janela: `jogar.bat` na raiz):
 - quadro 240: tela de título (logotipo e castelo);
 - quadro 480: menu "Choose a difficulty mode to start in." com os botões Breezy / Normal e o cursor — interface
   desenhada em tempo real, texto nítido;
@@ -200,13 +200,16 @@ Log: `movie: modo cru: primeiro quadro decodificado (1920x1080, pacote de 138110
 ... de 1920x1088 formato NVN 0x25`, 309 quadros entregues no primeiro vídeo; `nn::audio: ... 6 s with sound`.
 
 Pontos a conferir antes de dar o marco 6 por alcançado:
-- **o jogo avançou sozinho** do título para o menu e para a abertura, sem ninguém apertar nada. Hipótese: o estado
-  do controle devolvido por `GetNpadStates` tem algum botão ligado (layout da struct ou o teclado virtual do runtime);
+- ~~o jogo avançou sozinho~~ **resolvido (não era defeito)**: com a janela oculta (`WT_SHOW=0`) o título fica
+  parado indefinidamente; com `WT_PRESS=Z,10,4` (A a cada 4 s) o jogo vai do título ao menu de dificuldade e à
+  abertura, sempre igual. Na execução anterior a janela estava visível e em foco, e o runtime lê o teclado de
+  verdade nesse caso (hipótese: uma tecla apertada durante o teste). `tools/run.sh` agora roda com a janela oculta;
 - **som**: o runtime contou 6 s de áudio não nulo, mas ninguém ouviu; a música em Opus sai em silêncio sem a libopus;
 - só o renderizador OpenGL foi usado. O Vulkan (padrão) ainda ignora os binds separados e para no primeiro draw.
 
 O que falta, em ordem:
-1. **Entrada**: entender por que o jogo avança sozinho (acima) e conferir o controle de verdade.
+1. **Entrada com controle de verdade**: só o teclado virtual (`WT_PRESS`) foi testado; controle físico (SDL3) e
+   teclado com a janela em foco ficam para um teste manual com `jogar.bat`.
 2. **Vulkan**: levar os pares separados para `nvn_vk_draw.c` (a lista sai do tradutor em `MxOut.nsep / sep_tex / sep_smp`).
 3. **Shaders restantes**: 1 draw pulado por quadro em algumas cenas (programa cujo handle não vem do padrão
    `MOV`/`LOP.OR`); formas `TLD (b)`, `TLD4 (b)`, `TXD (b)`, `TMML (b)`; compute com "texture handle at constant
@@ -282,8 +285,8 @@ Nada foi compilado ainda (marco 2 continua aberto).
 
 ## Próximos 3 passos
 
-1. **Entrada**: descobrir por que o jogo sai do título sozinho (conferir a struct que `GetNpadStates` preenche contra
-   o que o jogo lê em `main 0x6d2a30`) e testar o controle/teclado de verdade — é o que falta para "controlar o Mario".
-2. **Pares separados no Vulkan** (`nvn_vk_draw.c`), para o renderizador padrão, e os shaders que ainda falham.
-3. Imports sem handler (relógio, `TimerEvent`, vibração) e som (libopus); capítulos 4 (lifter), 5 (HLE) e 6 (GPU e
-   vídeo) — o material está nesta página e continua devendo.
+1. **Pares separados no Vulkan** (`nvn_vk_draw.c`), para o renderizador padrão, e os shaders que ainda falham
+   (1 draw pulado por quadro em algumas cenas; o título não mostra menu nem "press any button" — conferir se é isso).
+2. Seguir o jogo com `WT_PRESS` / `WT_SCRIPT` além da abertura (primeiro mapa: marco 7) e corrigir o que aparecer;
+   imports sem handler (relógio, `TimerEvent`, vibração) e som (libopus).
+3. Capítulos 4 (lifter), 5 (HLE) e 6 (GPU e vídeo) — o material está nesta página e continua devendo.

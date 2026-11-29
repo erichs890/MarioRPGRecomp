@@ -12,6 +12,9 @@ tools/wtbuild/target/release/wtbuild.exe setup --only link > build/link_run.log 
     || { grep -v "compiler (" build/link_run.log | tail -30; echo "LINK FALHOU"; exit 1; }
 mkdir -p build/run && cd build/run
 # WT_STRICT=report: lista imports sem handler em vez de parar no primeiro.
-env WT_STRICT=report WT_ROMFS="$(cygpath -m "$ROOT/targets/romfs")" "$@" \
+# WT_SHOW=0: janela OCULTA nos testes. Com a janela visível e em foco o jogo lê o teclado de verdade, e uma tecla
+# apertada por acaso muda o resultado do teste (aconteceu: o título "avançava sozinho"). Para ver a janela, passe
+# WT_SHOW=1; para apertar botões num teste, use WT_PRESS=Z,10,4 (A a cada 4 s a partir do segundo 10). Para jogar: jogar.bat.
+env WT_SHOW=0 WT_STRICT=report WT_ROMFS="$(cygpath -m "$ROOT/targets/romfs")" "$@" \
     timeout $((SECS + 30)) ../mario-rpg-recomp.exe ../../targets/exefs/main.elf "$SECS" > ../run.log 2>&1
 echo "exit=$?" >> ../run.log
