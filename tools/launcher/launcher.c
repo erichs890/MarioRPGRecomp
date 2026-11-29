@@ -43,7 +43,7 @@
 #define GAME_EXE L"build\\mario-rpg-recomp.exe"
 #define WTBUILD_EXE L"tools\\wtbuild\\target\\release\\wtbuild.exe"
 
-enum { ID_BUILD = 100, ID_STOP, ID_PLAY, ID_RENDERER, ID_GFX, ID_LOGS, ID_REFRESH, ID_LOG, ID_PROGRESS, ID_STATUS, ID_HELP };
+enum { ID_BUILD = 100, ID_STOP, ID_PLAY, ID_RENDERER, ID_GFX, ID_LOGS, ID_REFRESH, ID_LOG, ID_PROGRESS, ID_STATUS, ID_HELP, ID_MODS, ID_PADS };
 #define WM_APP_TEXT (WM_APP + 1)        /* lParam = wchar_t* (malloc) a acrescentar ao log */
 #define WM_APP_DONE (WM_APP + 2)        /* wParam = 0 build / 1 jogo; lParam = código de saída */
 
@@ -291,6 +291,8 @@ static void layout(int W, int H) {
     y = H - m - bh; x = m;
     MoveWindow(GetDlgItem(g_wnd, ID_GFX), x, y, S(180), bh, TRUE); x += S(180) + gap;
     MoveWindow(GetDlgItem(g_wnd, ID_LOGS), x, y, S(160), bh, TRUE); x += S(160) + gap;
+    MoveWindow(GetDlgItem(g_wnd, ID_MODS), x, y, S(130), bh, TRUE); x += S(130) + gap;
+    MoveWindow(GetDlgItem(g_wnd, ID_PADS), x, y, S(140), bh, TRUE); x += S(140) + gap;
     MoveWindow(GetDlgItem(g_wnd, ID_REFRESH), x, y, S(110), bh, TRUE);
 }
 static void open_path(const wchar_t *rel) {
@@ -321,6 +323,8 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         SendMessageW(g_log, EM_SETLIMITTEXT, 0x7ffffffe, 0);
         mk(L"BUTTON", L"Opções gráficas (.ini)", BS_PUSHBUTTON, 0, 0, 0, 0, ID_GFX);
         mk(L"BUTTON", L"Abrir pasta de logs", BS_PUSHBUTTON, 0, 0, 0, 0, ID_LOGS);
+        mk(L"BUTTON", L"Pasta de mods", BS_PUSHBUTTON, 0, 0, 0, 0, ID_MODS);
+        mk(L"BUTTON", L"Controles (.ini)", BS_PUSHBUTTON, 0, 0, 0, 0, ID_PADS);
         mk(L"BUTTON", L"Atualizar", BS_PUSHBUTTON, 0, 0, 0, 0, ID_REFRESH);
         log_line(L"Teclado no jogo (com a janela do jogo em foco):");
         log_line(L"  setas = analógico esquerdo    I J K L = direcional    Z X C V = A B X Y");
@@ -340,6 +344,13 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case ID_PLAY: do_play(); break;
         case ID_GFX: open_path(L"config\\graphics.ini"); break;
         case ID_LOGS: open_path(L"build"); break;
+        case ID_MODS: {                      /* instalar um mod = copiar a pasta dele para mods\ (guia: docs\MODS.md) */
+            wchar_t d[MAX_PATH * 2];
+            swprintf(d, MAX_PATH * 2, L"%ls\\mods", g_root);
+            CreateDirectoryW(d, NULL);
+            open_path(L"mods");
+            break; }
+        case ID_PADS: open_path(L"config\\controllers.ini"); break;   /* teclas e icones de botao (button_prompts) */
         case ID_REFRESH: refresh_status(); break;
         }
         return 0;

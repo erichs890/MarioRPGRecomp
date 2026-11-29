@@ -826,6 +826,27 @@ static int g_ms_tried;
 static int (*p_ms_get_size)(int streams, int coupled);
 static int (*p_ms_init)(void *st, int rate, int channels, int streams, int coupled, const unsigned char *mapping);
 static int (*p_ms_decode)(void *st, const unsigned char *data, int len, int16_t *pcm, int frame_size, int fec);
+/* [stella] Reserva sem libopus: o decodificador Opus da libavcodec (stella_opus.c). O estado fica do lado do PC, numa
+ * tabela pequena indexada pelo endereco do objeto do jogo (nao guardamos ponteiros nossos na memoria do jogo). */
+void *stella_opus_open(int rate, int channels, int streams, int coupled, const uint8_t *mapping);
+int stella_opus_decode(void *h, const uint8_t *data, int len, int16_t *pcm, int max_frames);
+void stella_opus_reset(void *h);
+void stella_opus_close(void *h);
+#define MS_AV_MAX 64
+static struct { uint64_t self; void *h; } g_ms_av[MS_AV_MAX];
+static void *ms_av_get(uint64_t self) { for (int i = 0; i < MS_AV_MAX; i++) if (g_ms_av[i].self == self) return g_ms_av[i].h; return NULL; }
+static void ms_av_drop(uint64_t self) {
+    EnterCriticalSection(&g_lock);
+    for (int i = 0; i < MS_AV_MAX; i++) if (g_ms_av[i].self == self) { stella_opus_close(g_ms_av[i].h); g_ms_av[i].h = NULL; g_ms_av[i].self = 0; }
+    LeaveCriticalSection(&g_lock);
+}
+static void ms_av_set(uint64_t self, void *h) {
+    ms_av_drop(self);
+    EnterCriticalSection(&g_lock);
+    for (int i = 0; i < MS_AV_MAX; i++) if (!g_ms_av[i].self) { g_ms_av[i].self = self; g_ms_av[i].h = h; h = NULL; break; }
+    LeaveCriticalSection(&g_lock);
+    if (h) stella_opus_close(h);                       /* tabela cheia: esse objeto fica em silencio */
+}
 static void ms_load(void) {
     opus_load();
     if (g_ms_tried) return;
@@ -841,9 +862,10 @@ static uint64_t ms_work_size(int total, int stereo) {
     size_t size = p_ms_get_size && total > 0 ? (size_t)p_ms_get_size(total, stereo) : 0;
     return (size + 0x1fff) & ~(size_t)0xfff;         /* nunca 0: o jogo aloca esse tamanho e passa o bloco a Initialize */
 }
-static void ms_destructor(Ctx *c) { wr64(A0 + MS_STATE, 0); }
+static void ms_destructor(Ctx *c) { ms_av_drop(A0); wr64(A0 + MS_STATE, 0); }
 static void ms_deleting_destructor(Ctx *c) {
     uint64_t self = A0, del = 0;
+    ms_av_drop(self);
     wr64(self + MS_STATE, 0);
     for (int i = 0; i < dyn_sym_count && !del; i++)
         if (dyn_syms[i].defined && strcmp(dyn_syms[i].name, "_ZdlPv") == 0) del = GUEST_BASE + dyn_syms[i].value;
@@ -864,16 +886,21 @@ static void ms_Initialize(Ctx *c) {                   /* (this, rate, canais, fl
         ok = p_ms_init((void *)(uintptr_t)buffer, rate, channels, total, stereo, (const unsigned char *)(uintptr_t)mapping) == 0;
         if (ok) wr64(self + MS_STATE, buffer);
     }
+    int av = 0;
+    if (!ok) {                                        /* [stella] sem libopus: libavcodec */
+        void *h = stella_opus_open(rate, channels, total, stereo, mapping ? (const uint8_t *)(uintptr_t)mapping : NULL);
+        if (h) { ms_av_set(self, h); av = 1; }
+    }
     printf("nn::codec: HardwareOpusMultiStreamDecoder::Initialize(%d Hz, %d canais, %d fluxos, %d estereo): %s\n", rate, channels, total, stereo,
-           ok ? "libopus pronta" : "sem decodificador (falta libopus-0.dll?): a saida sera silencio");
+           ok ? "libopus pronta" : av ? "libavcodec (FFmpeg) pronta" : "sem decodificador: a saida sera silencio");
     RET(0);
 }
-static void ms_Finalize(Ctx *c) { wr64(A0 + MS_STATE, 0); wr32(A0 + MS_RATE, 0); }
+static void ms_Finalize(Ctx *c) { ms_av_drop(A0); wr64(A0 + MS_STATE, 0); wr32(A0 + MS_RATE, 0); }
 static void ms_GetSampleRate(Ctx *c) { RET(rd32(A0 + MS_RATE)); }
 static void ms_GetChannelCount(Ctx *c) { RET(rd32(A0 + MS_CHANNELS)); }
 static void ms_GetTotalStreamCount(Ctx *c) { RET(rd32(A0 + MS_TOTAL)); }
 static void ms_GetStereoStreamCount(Ctx *c) { RET(rd32(A0 + MS_STEREO)); }
-static void ms_Reset(Ctx *c) { (void)c; }             /* atalho: o histórico do decodificador não é zerado (só importa num salto de posição) */
+static void ms_Reset(Ctx *c) { stella_opus_reset(ms_av_get(A0)); }             /* atalho: o histórico do decodificador não é zerado (só importa num salto de posição) */
 static void ms_DecodeInterleaved(Ctx *c) {            /* (this, size_t *consumido, int *amostras, int16_t *saida, size_t bytes, const void *entrada, size_t bytes) */
     uint64_t self = A0, in = c->x[5], in_size = c->x[6];
     int16_t *out = (int16_t *)(uintptr_t)A3;
@@ -887,6 +914,9 @@ static void ms_DecodeInterleaved(Ctx *c) {            /* (this, size_t *consumid
     int frames;
     if (st) {
         frames = p_ms_decode(st, (const unsigned char *)(uintptr_t)(in + OPUS_HEADER), (int)len, out, room > OPUS_MAX_FRAMES ? OPUS_MAX_FRAMES : room, 0);
+        if (frames < 0) { RET(6); return; }
+    } else if (ms_av_get(self)) {                     /* [stella] libavcodec */
+        frames = stella_opus_decode(ms_av_get(self), (const uint8_t *)(uintptr_t)(in + OPUS_HEADER), (int)len, out, room > OPUS_MAX_FRAMES ? OPUS_MAX_FRAMES : room);
         if (frames < 0) { RET(6); return; }
     } else {
         frames = rate / 50;                           /* um pacote de 20 ms de silêncio */

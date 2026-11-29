@@ -188,3 +188,19 @@ Alterações em arquivos copiados (marcadas `[stella]`):
 - `runtime/nnmisc.c`: `nn::oe::EnterExitRequestHandlingSection` / `LeaveExitRequestHandlingSection`.
 - `runtime/nntime.c`: `nn::time::ToPosixTime` registrado (o handler já existia).
 - `runtime/stella_imports.c` (próprio): `std::chrono::system_clock::now`.
+
+### 2026-11-29 — ícones de botão, música e mods
+
+- Arquivos novos (próprios): `runtime/stella_prompts.c`, `runtime/stella_texmod.c`, `runtime/stella_opus.c`,
+  `tools/stella_mod.py`, `docs/MODS.md`.
+- `runtime/nnfs.c`: `fs_OpenFile` chama `stella_prompts_file` para arquivos do romfs (tabela de textos com as letras
+  de botão trocadas).
+- `runtime/nnhid.c`: `stella_prompts_tick()` junto de `prompts_tick()`.
+- `runtime/nvn_gl.c`: `stella_tex_dump` (`WT_TEXDUMP`), `stella_tex_replace` em `nvn_front_tex_read` (troca de
+  textura por hash; `stella_pt_*` marca as texturas de ícone como sujas quando o dispositivo muda),
+  `stella_prompts_copy` em `cmd_copy_buf_tex`.
+- `runtime/nnpad_sdl.c`: `g_kb_default` e o texto de `[keyboard]` do `controllers.ini` com o esquema do Super Mario
+  RPG; `mouse_cam` desligado por padrão. (O autoteste `nnpad_selftest` não foi atualizado.)
+- `runtime/nnaudio.c`: `HardwareOpusMultiStreamDecoder` cai para `stella_opus_*` (libavcodec) quando não há libopus.
+- `tools/wtbuild/src/link.rs`: os três `.c` novos na lista de fontes.
+- `tools/launcher/launcher.c` (próprio): botões "Pasta de mods" e "Controles (.ini)".

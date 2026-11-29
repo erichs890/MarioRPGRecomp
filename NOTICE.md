@@ -19,7 +19,7 @@ reproduzido sem alterações em
 [`docs/NOTICE-witch-time.md`](docs/NOTICE-witch-time.md).
 
 Arquivos próprios deste projeto: `tools/*.py`, `tools/env.sh`, `tools/run.sh`,
-`tools/desinstalar/`, `tools/launcher/`, `tools/disasm.py`, `tools/mxdis.py`, `jogar.bat`, `tests/`, `runtime/stella_imports.c`, `runtime/rt_stella.h`,
+`tools/desinstalar/`, `tools/launcher/`, `tools/disasm.py`, `tools/mxdis.py`, `jogar.bat`, `tests/`, `runtime/stella_imports.c`, `runtime/rt_stella.h`, `runtime/stella_prompts.c`, `runtime/stella_texmod.c`, `runtime/stella_opus.c`,
 `config/`, `docs/` (exceto `docs/NOTICE-witch-time.md`), sob a mesma licença.
 
 ## Marcas

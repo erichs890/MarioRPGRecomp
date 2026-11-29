@@ -10,7 +10,7 @@ rem   Enter = +    Backspace = -    F1 = menu de opcoes do runtime
 rem Controles reconhecidos pelo SDL3 funcionam direto; os mapeamentos ficam em config\controllers.ini.
 rem
 rem Renderizador: Vulkan, no modo que avisa do que falta e segue (WT_VK_MISSING=warn). Para o OpenGL herdado
-rem (os personagens saem em silhueta preta), troque a linha "set WT_VK_MISSING=warn" por: set WT_RENDERER=gl
+rem (os personagens saem em silhueta preta; sem mods de textura), troque a linha "set WT_VK_MISSING=warn" por: set WT_RENDERER=gl
 setlocal
 set "RAIZ=%~dp0"
 

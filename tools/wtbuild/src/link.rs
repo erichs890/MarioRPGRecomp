@@ -82,6 +82,7 @@ const HOST_SOURCES: &[&str] = &[
     "options_row.c",
     "prompts.c",
     "stella_prompts.c",
+    "stella_opus.c", // [stella] música: Opus pela libavcodec quando não há libopus
     "stella_texmod.c", // [stella] troca de texturas por hash (mods de textura, ícones de botão)
     "presence.c",
     "achievements.c",

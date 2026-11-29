@@ -51,3 +51,6 @@ Thumbs.db
 /config/mods.ini
 /mario-rpg-launcher.exe
 /mario-rpg-launcher.antigo.exe
+
+# backup do controllers.ini gerado antes da troca do teclado padrao
+/config/*.antigo

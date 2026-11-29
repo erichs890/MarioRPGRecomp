@@ -22,7 +22,7 @@ _Última atualização: 2026-11-28 (sessão 1, fim)_
 | 3 | Chega em `nnMain` sem crash             | ✅ | 2026-11-28: log `[phase 2] 288 static constructors` → `[phase 3] nnMain` (`build/run.log`); `nnMain` roda centenas de chamadas antes de parar |
 | 4 | Unity inicializa                        | ✅ | 2026-11-28: com o GC ligado a engine inicializa, roda C# (exceções capturadas), faz coletas, lê as tabelas do jogo e o catálogo de Addressables e entra no laço principal (`build/run.log`) |
 | 5 | Primeiro frame via Vulkan               | ✅ (com ressalva) | 2026-11-29: Vulkan mostra "Loading...", título, menu e vídeo de abertura, mas só com `WT_VK_MISSING=warn` (3 recursos faltando; ver abaixo). OpenGL: o mesmo, sem ressalva |
-| 6 | Logos / título com áudio                | parcial | 2026-11-28: tela de título, menu de dificuldade e vídeo de abertura aparecem (OpenGL); som não conferido e o jogo avança sozinho (ver abaixo) |
+| 6 | Logos / título com áudio                | ✅ (com ressalva: música medida por WAV, não ouvida) | 2026-11-28: tela de título, menu de dificuldade e vídeo de abertura aparecem (OpenGL); som não conferido e o jogo avança sozinho (ver abaixo) |
 | 7 | Controle do Mario no mapa               | ✅ (com ressalva) | 2026-11-29: primeira sala (castelo do Bowser) em tempo real a 60 fps, com a interface; o analógico programado (`WT_SCRIPT`) move o Mario. Ressalvas: só entrada programada foi testada; no Vulkan depende de `WT_VK_MISSING=warn`; no OpenGL o Mario sai em silhueta |
 | 8 | Batalha completa                        | ✅ (com ressalva) | 2026-11-29: primeira batalha (Terrapin) por roteiro: menu de batalha, ataque, "YOU WIN!" (Exp. 2, Coins 2), volta ao mapa. Vulkan com `WT_VK_MISSING=warn`; só entrada programada |
 | 9 | Salvar e carregar                       | ✅ (com ressalva) | 2026-11-29: o autosave é confirmado em `build/userdata/save` e a tela Load o mostra e carrega (Bowser's Keep, LV 1). Ressalvas: só o autosave foi testado (não o save manual); a data sai em 1970 |
@@ -279,6 +279,47 @@ Pontos a revisar depois (atalhos conscientes, todos comentados no código):
 hipóteses; prioridades de thread fixas em 44; `_setjmp` só despeja registradores
 para o GC (sem `longjmp`); destrutores de `pthread_key_create` não rodam.
 
+## Fase 8 (adiantada) — recursos de PC: ícones de botão, música e mods (2026-11-29)
+
+Pedido do usuário depois de jogar pelo launcher ("rodando liso"; havia som mas não música).
+
+**Ícones de botão por dispositivo** (`runtime/stella_prompts.c`, próprio). O jogo mostra botões de quatro jeitos, e
+cada um pediu um tratamento (evidência: `WT_TEXDUMP` + capturas com `WT_PROMPTS=1..4`):
+
+| Onde aparece | De onde vem | Como trocamos | Estado |
+|---|---|---|---|
+| Pílulas dos menus ("B Back", mapa "A Go Here") | **texto**: `data_tbl/lang/menu_text_<idioma>.tbl`, registros BinaryFormatter com ids 3734, 3782, 3784, 3920, 3924, 3926, 3928, 3930, 3951 (iguais em eng, fra, esp_us, jpn) | ao abrir o arquivo (`nnfs.c` `fs_OpenFile`) servimos uma cópia com as letras trocadas (`build/prompts_cache/`) | ✅ conferido na tela |
+| HUD do mapa ("(X) Items", "(Y) Special", "(+) Menu"), abas L / R | **texturas soltas** ASTC 6x6 (0x8b), forma branca com a letra vazada; 9 hashes conhecidos | troca de textura por hash: tapa a letra e vaza o desenho novo (`prompt_art.h`) | ✅ conferido na tela |
+| Ícones dentro das falas | faixa 648x54 RGBA (hash `228a798409ca68b7`), 12 células | pinta o buffer no `CopyBufferToTexture` | código pronto, **não conferido** numa fala |
+| Menu de comandos da batalha (X Item / Y Special / A Attack / B Other) | **não achado**: não está em `menu_text`, nem em `command_menu.tbl`, nem é textura própria. **Hipótese**: texto fixo no prefab (dentro de um `.bundle`) | — | ❌ continua com as letras do Switch |
+
+Famílias: teclado mostra a tecla de `[keyboard]` (C, V, ENT...); Xbox só inverte A↔B e X↔Y (e LB/RB/LT/RT);
+PlayStation mostra △ ○ × □ e L1/R1/L2/R2. Quem decide é `nnpad_button_prompts` (o último dispositivo usado, ou
+`button_prompts` em `config/controllers.ini`). Limites: as letras de texto valem a partir da leitura da tabela (trocar
+de controle no meio do jogo muda os ícones do HUD na hora, mas as pílulas só no próximo início); nomes de tecla com
+mais de uma letra não entram nas pílulas (o jogo quebra o texto em linhas); faltam os hashes de A, B, ZL e ZR soltos
+(não apareceram nas cenas testadas).
+
+**Teclado padrão do jogo.** O `controllers.ini` herdado trazia o esquema de jogo de ação do Bayonetta 3 (mouse, WASD).
+Novo padrão em `nnpad_sdl.c`: Z X C V = A B X Y, Q E = L R, A S = ZL ZR, Enter = +, Backspace = −, setas = analógico,
+I J K L = direcional; mouse desligado. O arquivo antigo do usuário foi guardado como `config/controllers.ini.antigo`.
+Atalho consciente: o autoteste herdado do teclado (`nnpad_selftest`) ainda confere o esquema antigo.
+
+**Música** (`runtime/stella_opus.c`, próprio). A música é Opus e passava por `HardwareOpusMultiStreamDecoder`, que só
+decodificava com `libopus-0.dll` (ausente → silêncio). Agora, sem a libopus, usa o decodificador Opus da libavcodec
+(FFmpeg já é dependência). Evidência: `WT_WAV` gravou 27 s; RMS 0 até 9 s, depois 500–2000 (antes: 0 na música), com
+0,03–0,09 cruzamentos por zero por amostra (sinal tonal, não ruído). **Não ouvido por uma pessoa ainda.**
+
+**Mods** (guia: `docs/MODS.md`; ferramenta: `tools/stella_mod.py`).
+- arquivos: `mods/<mod>/romfs/...` (mecanismo herdado, `nnfs.c`) — conferido com uma tabela de textos trocada;
+- texturas: `mods/<mod>/textures/<hash>_*.png` (`runtime/stella_texmod.c`, próprio; leitor de PNG próprio; encaixe em
+  `nvn_front_tex_read`) — conferido recolorindo as duas texturas 1024x1024 do Mario; só no Vulkan;
+- tradução: `stella_mod.py textos-exportar / textos-importar` (JSON) — conferido com 26 textos em português, com
+  acentos, nos menus e no HUD;
+- modelos: troca do `.bundle` inteiro pelo caminho de arquivos — **não testado** (hipótese: o catálogo dos
+  Addressables pode conferir CRC);
+- launcher: botões "Pasta de mods" e "Controles (.ini)".
+
 ## Fase 4 — primeira medição (adiantada, 2026-11-28)
 
 `wtbuild` da referência compilado sem alterações e rodado no nosso `main`
@@ -311,8 +352,9 @@ Nada foi compilado ainda (marco 2 continua aberto).
 
 ## Próximos 3 passos
 
-1. Save (`nn::fs::Commit`, onde os dados ficam, carregar de volta) e seguir jogando por roteiro até a primeira
-   batalha (marcos 8 e 9).
-2. Vulkan sem `WT_VK_MISSING=warn`: `SetViewportSwizzles`, a escrita de texels que falta, `CopyTextureToTexture`
-   dentro da mesma textura, `sampler2DMS`.
-3. Capítulos 4 (lifter), 5 (HLE) e 6 (GPU e vídeo) — o material está nesta página e continua devendo; som (libopus).
+1. Ícones no **menu de comandos da batalha**: achar de onde vêm as letras X / Y / A / B (prefab? `TMP_Text`?) e os
+   hashes dos ícones soltos de A, B, ZL, ZR; conferir a faixa das falas numa fala com ícone.
+2. Vulkan sem `WT_VK_MISSING=warn` (`SetViewportSwizzles`, escrita de texels que falta, `CopyTextureToTexture` na
+   mesma textura, `sampler2DMS`); troca de texturas também no OpenGL; testar um mod de modelo (`.bundle`).
+3. Capítulos 4 (lifter), 5 (HLE), 6 (GPU e vídeo) e um 7 (recursos de PC: ícones, música, mods) — o material está
+   nesta página e continua devendo; data do save (1970).
