@@ -238,6 +238,8 @@ struct Env<'a> {
     sdk: &'a Sdk,
     cfg: &'a Config,
     plt: Plt,
+    /// [stella] names the GAME (main) defines in its .dynsym. See `resolve`.
+    game_defs: HashSet<String>,
     host_names: Vec<String>,
     host_index: HashMap<String, usize>,
     root_set: HashSet<i64>,
@@ -267,6 +269,16 @@ impl Env<'_> {
             };
             if shndx == 0 {
                 return (None, self.plt.symbol(&self.sdk.im, target));
+            }
+            // [stella] Symbol preemption. The SDK defines this name, but calls it through its PLT, so on the console
+            // rtld binds the slot to the FIRST module that defines it, and main comes first. Unity's main defines
+            // operator new / delete (its MemoryManager): libc++'s ~basic_string inside the SDK must free with main's
+            // operator delete, not with the SDK's (which is a plain `b free`). Without this, a string built by main
+            // was freed by the wrong allocator ("StandardAllocator::Free: ... is not a live block").
+            if let Some(name) = self.plt.symbol(&self.sdk.im, target) {
+                if self.game_defs.contains(&name) {
+                    return (None, Some(name));
+                }
             }
             target = SDK_BASE + value as i64;
         }
@@ -510,6 +522,45 @@ fn lift_function(env: &mut Env, starts: &[i64], entry: i64) -> (String, usize, V
     (out, lines.len(), bad, has_svc)
 }
 
+/// [stella] Names main.elf defines in .dynsym (shndx != 0): the symbols that preempt the SDK's own definitions.
+/// Same file layout as sdk.elf (image at file offset 0x1000); the entries lie between DT_SYMTAB (6) and DT_STRTAB (5).
+fn game_defined_names(main_elf: &Path) -> Result<HashSet<String>, String> {
+    let d = fs::read(main_elf).map_err(|e| format!("{}: {}", main_elf.display(), e))?;
+    let phoff = u64_at(&d, 0x20) as usize;
+    let (phes, phn) = (u16_at(&d, 0x36) as usize, u16_at(&d, 0x38) as usize);
+    let mut o = (0..phn)
+        .map(|i| phoff + i * phes)
+        .find(|&p| u32_at(&d, p) == 2)
+        .map(|p| u64_at(&d, p + 8) as usize)
+        .ok_or("main.elf: no DYNAMIC")?;
+    let (mut symtab, mut strtab) = (0usize, 0usize);
+    loop {
+        let (tag, val) = (i64_at(&d, o), u64_at(&d, o + 8) as usize);
+        o += 16;
+        match tag {
+            0 => break,
+            6 => symtab = val,
+            5 => strtab = val,
+            _ => {}
+        }
+    }
+    if symtab == 0 || strtab <= symtab {
+        return Err("main.elf: DYNAMIC has no usable SYMTAB / STRTAB".into());
+    }
+    const FILE_OFF: usize = 0x1000;
+    let mut out = HashSet::new();
+    for i in 1..(strtab - symtab) / 24 {
+        let e = FILE_OFF + symtab + i * 24;
+        let (name_off, shndx) = (u32_at(&d, e) as usize, u16_at(&d, e + 6));
+        if name_off != 0 && shndx != 0 {
+            let s = FILE_OFF + strtab + name_off;
+            let n = d[s..].iter().position(|&b| b == 0).unwrap_or(0);
+            out.insert(String::from_utf8_lossy(&d[s..s + n]).into_owned());
+        }
+    }
+    Ok(out)
+}
+
 /// runtime/gen/sdklift_gen.c, nvn_sdk_addrs.h, sdklift_report.txt
 pub fn gen(sdk_elf: &Path, roots_file: &Path, gen_dir: &Path, log: &mut dyn FnMut(String)) -> Result<(), String> {
     let d = fs::read(sdk_elf).map_err(|e| format!("{}: {}", sdk_elf.display(), e))?;
@@ -521,6 +572,7 @@ pub fn gen(sdk_elf: &Path, roots_file: &Path, gen_dir: &Path, log: &mut dyn FnMu
         sdk: &sdk,
         cfg: &cfg,
         plt: Plt::new(),
+        game_defs: game_defined_names(&sdk_elf.with_file_name("main.elf"))?,
         host_names: Vec::new(),
         host_index: HashMap::new(),
         root_set: cfg.roots.iter().cloned().collect(),

@@ -99,3 +99,14 @@ Alterações em arquivos copiados (marcadas `[stella]`):
   construtor de `nn::hid::VibrationConverter` e 14 funções de `std::string`
   (libc++) que o jogo importa do sdk — liftadas do sdk do jogador (122 funções
   do sdk no total, antes 96).
+
+### 2026-11-28 — preempção de símbolos no `sdklift`, `memalign`, ajudas de depuração
+
+- `tools/wtbuild/src/sdklift.rs`: `game_defined_names()` lê o `.dynsym` de
+  `main.elf`; em `resolve`, uma chamada do sdk pela PLT a um nome que o **main**
+  também define vira chamada ao main (`sdk_host_call`), como o rtld faz no
+  console. Caso concreto: `operator delete` dentro de `~basic_string`.
+  Os arquivos em `testdata/golden/tables/` foram regenerados (`WTBUILD_BLESS=1`).
+- `runtime/hostrt.c`: no relatório de violação de acesso, região de memória e
+  bloco do heap do host; `WT_CRASH_DUMP` e `WT_TRACE_RET` (só depuração).
+- `runtime/stella_imports.c` (próprio): `memalign` pelo alocador do jogo.

@@ -205,6 +205,13 @@ static void c_posix_memalign(Ctx *c) {          /* (void **out, alignment, size)
     if (!p) { RET(12); return; }
     wr64(out, p); RET(0);
 }
+/* void *memalign(alignment, size). Quem chama é o coletor de lixo do IL2CPP (Boehm): o "GET_MEM" dele no Switch é
+ * memalign(0x1000, bytes) [main 0x62cec0], e é assim que ele obtém o heap gerenciado inteiro. O handler herdado
+ * devolvia memória do malloc do Windows: fora do alocador do jogo e com lixo antigo dentro. O GC interpretou o lixo
+ * como descritores de objeto e varreu memória até sair do heap do host (HOST EXCEPTION lendo página reservada).
+ * HIPÓTESE (não conferida no SDK): no console o memalign do SDK termina no aligned_alloc exportado pelo main, como
+ * malloc/free; por isso encaminhamos para ele. */
+static void c_memalign(Ctx *c) { RET(game_aligned_alloc(c, A0, A1)); }
 static void c_puts(Ctx *c) { printf("[jogo] %s\n", STRP(0)); RET(0); }
 static void c_fputc(Ctx *c) { putchar((int)A0); RET(A0 & 0xff); }
 static void m_ldexp(Ctx *c) { double r = ldexp(D0, (int)A0); vzero(&c->v[0]); D0 = r; }
@@ -327,7 +334,7 @@ static const ImportDef stella_imports[] = {
     {"logb", m_logb}, {"log2", m_log2}, {"exp2", m_exp2}, {"log1p", m_log1p}, {"expm1", m_expm1}, {"cbrt", m_cbrt},
     {"hypot", m_hypot}, {"scalbn", m_scalbn}, {"ilogb", m_ilogb},
     {"isspace", c_isspace}, {"isalpha", c_isalpha}, {"towlower", c_towlower}, {"strlcpy", c_strlcpy},
-    {"strpbrk", c_strpbrk}, {"strtod", c_strtod}, {"strdup", c_strdup}, {"posix_memalign", c_posix_memalign},
+    {"strpbrk", c_strpbrk}, {"strtod", c_strtod}, {"strdup", c_strdup}, {"posix_memalign", c_posix_memalign}, {"memalign", c_memalign},
     {"puts", c_puts}, {"fputc", c_fputc}, {"ldexp", m_ldexp}, {"ldexpf", m_ldexpf},
     {"ceilf", m_ceilf}, {"fabsf", m_fabsf}, {"floorf", m_floorf}, {"nearbyintf", m_nearbyintf},
     {"srand48", c_srand48}, {"lrand48", c_lrand48},

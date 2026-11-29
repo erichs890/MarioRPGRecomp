@@ -9,5 +9,5 @@ sdkdata.c: 2 data symbols from our sdk
 nvn_devinfo: getter switch and nvnDeviceGetInteger (caller sdk 0x11248) found by their constants
 nvn_devinfo.h: 51 of 70 nvnDeviceGetInteger answers are fixed numbers in our sdk
 sdklift: not_a_symbol_here is not a symbol of sdk.elf
-functions lifted: 20   instructions: 631   not translated: 0   with svc: 0   host names: 10
+functions lifted: 19   instructions: 548   not translated: 0   with svc: 0   host names: 12
 generated inputs written to <tmp>/runtime/gen

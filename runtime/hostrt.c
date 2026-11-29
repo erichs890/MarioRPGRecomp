@@ -284,6 +284,28 @@ static void dump_guest_registers(void) {
     for (int i = 0; i < 31; i++)
         printf("  x%-2d %016llx%s", i, (unsigned long long)c->x[i], i % 3 == 2 ? "\n" : "");
     printf("  sp  %016llx\n", (unsigned long long)c->x[31]);
+#ifdef _WIN32
+    /* [stella] WT_CRASH_DUMP="21:4,13:8": despeja N palavras de 64 bits a partir do endereço que está no registrador
+     * xR (aqui: 4 palavras em x21 e 8 em x13). Serve para olhar uma estrutura do jogo no instante da falha. */
+    const char *spec = getenv("WT_CRASH_DUMP");
+    while (spec && *spec) {
+        int r = atoi(spec), n = 4;
+        const char *colon = strchr(spec, ':'), *comma = strchr(spec, ',');
+        if (colon && (!comma || colon < comma)) n = atoi(colon + 1);
+        if (r >= 0 && r < 32) {
+            uint64_t a = c->x[r] & ~7ull;
+            MEMORY_BASIC_INFORMATION mi;
+            printf("  memory at x%d = %llx:", r, (unsigned long long)a);
+            for (int i = 0; i < n && i < 64; i++) {
+                uint64_t p = a + 8ull * i;
+                if (!VirtualQuery((void *)(uintptr_t)p, &mi, sizeof mi) || mi.State != MEM_COMMIT || (mi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) { printf(" (unreadable)"); break; }
+                printf("%s%016llx", i % 4 == 0 ? "\n    " : " ", (unsigned long long)*(uint64_t *)(uintptr_t)p);
+            }
+            printf("\n");
+        }
+        spec = comma ? comma + 1 : NULL;
+    }
+#endif
 }
 
 /* ---------------------------------------------------------------- imports */
@@ -399,6 +421,22 @@ void host_import(Ctx *c, int sym) {
 static void host_import_real(Ctx *c, int sym) {
     static volatile LONG order_count;
     if (g_guest_frozen) guest_freeze_wait();
+    {   /* [stella] WT_TRACE_RET=lo:hi (hex): mostra os imports que DEVOLVEM (em x0 ou no ponteiro de saida do 1o argumento)
+         * um endereco na faixa [lo, hi). Responde "quem deu este bloco de memoria ao jogo?". Ate 60 linhas. */
+        static int init; static uint64_t lo, hi; static volatile LONG shown;
+        if (!init) { const char *e = getenv("WT_TRACE_RET"); if (e) sscanf(e, "%llx:%llx", (unsigned long long *)&lo, (unsigned long long *)&hi); init = 1; }
+        if (hi && g_handlers[sym]) {
+            uint64_t a0 = c->x[0], a1 = c->x[1], a2 = c->x[2], from = c->x[30] - 4, out = 0;
+            g_handlers[sym](c);
+            MEMORY_BASIC_INFORMATION mi;
+            if (a0 > 0x10000 && VirtualQuery((void *)(uintptr_t)a0, &mi, sizeof mi) && mi.State == MEM_COMMIT && !(mi.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
+                out = *(uint64_t *)(uintptr_t)(a0 & ~7ull);
+            if (c->x[0] >= lo && c->x[0] < hi && c->x[0] != a0 && InterlockedIncrement(&shown) <= 60)
+                printf("trace_ret: %s(x0=%llx x1=%llx x2=%llx) from %llx -> x0=%llx, *arg0=%llx\n", dyn_syms[sym].name, (unsigned long long)a0,
+                       (unsigned long long)a1, (unsigned long long)a2, (unsigned long long)from, (unsigned long long)c->x[0], (unsigned long long)out);
+            return;
+        }
+    }
     if (!g_import_count_all && g_import_calls[sym] >= 3 && g_handlers[sym]) {
         const char *saved_name = c->in_import;
         uint64_t saved_from = c->import_from;
@@ -628,6 +666,32 @@ static LONG WINAPI crash_filter(EXCEPTION_POINTERS *ep) {
     if (er->ExceptionCode == EXCEPTION_ACCESS_VIOLATION)
         printf("  %s address 0x%llx\n", er->ExceptionInformation[0] == 1 ? "writing" : "reading",
                (unsigned long long)er->ExceptionInformation[1]);
+    if (er->ExceptionCode == EXCEPTION_ACCESS_VIOLATION) {
+        /* [stella] de quem é a memória? Mostra a região do endereço que falhou e a da página anterior
+         * (State 0x1000 = committed, 0x2000 = reserved, 0x10000 = free). Útil quando alguém lê além do fim de um bloco. */
+        uint64_t a = er->ExceptionInformation[1];
+        for (int k = 0; k < 2; k++) {
+            MEMORY_BASIC_INFORMATION mi;
+            uint64_t q = k ? (a & ~0xfffull) - 1 : a;
+            if (VirtualQuery((void *)(uintptr_t)q, &mi, sizeof mi))
+                printf("  region of 0x%llx: allocation base %p, base %p, size 0x%llx, state 0x%lx, protect 0x%lx\n", (unsigned long long)q,
+                       mi.AllocationBase, mi.BaseAddress, (unsigned long long)mi.RegionSize, mi.State, mi.Protect);
+        }
+        /* [stella] e se for o heap do HOST (malloc do runtime)? Procura o bloco ocupado mais próximo abaixo do endereço. */
+        HANDLE heaps[64];
+        DWORD nh = GetProcessHeaps(64, heaps);
+        for (DWORD i = 0; i < nh && i < 64; i++) {
+            PROCESS_HEAP_ENTRY e; memset(&e, 0, sizeof e);
+            uint64_t best = 0, best_size = 0; int in_region = 0;
+            while (HeapWalk(heaps[i], &e)) {
+                uint64_t d = (uint64_t)(uintptr_t)e.lpData;
+                if ((e.wFlags & PROCESS_HEAP_REGION) && a >= d && a < d + e.Region.dwCommittedSize + e.Region.dwUnCommittedSize) in_region = 1;
+                if ((e.wFlags & PROCESS_HEAP_ENTRY_BUSY) && d <= a && d > best) { best = d; best_size = e.cbData; }
+            }
+            if (in_region) printf("  0x%llx is inside host heap %lu (%p); nearest busy block below: 0x%llx, size 0x%llx\n",
+                                  (unsigned long long)a, i, (void *)heaps[i], (unsigned long long)best, (unsigned long long)best_size);
+        }
+    }
     dump_guest_registers();
     printf("guest call stack (innermost first):\n");
     CONTEXT ctx = *ep->ContextRecord;

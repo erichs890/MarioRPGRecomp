@@ -1,6 +1,6 @@
 # STATUS — stella-recomp
 
-_Última atualização: 2026-11-28 (sessão 1)_
+_Última atualização: 2026-11-28 (sessão 1, fim)_
 
 ## Build travada
 
@@ -20,7 +20,7 @@ _Última atualização: 2026-11-28 (sessão 1)_
 | 1 | `verify` aceita a build e `convert` gera os ELFs | ✅ | 2026-11-27: `verify: OK — build 1.0.1 / main 97f9664c…`; dump falso → `RECUSADO`; `tests/test_convert.py` → `convert: OK` (4 ELFs, `nnMain @ 0x62df30`) |
 | 2 | `lift` + `compile` + `link` → executável | ✅ | 2026-11-28: `link: ok` — `build/game.dll` 202 MB (752 objetos), `build/witch-time-game.exe` 7,4 MB, `build/wt_glslang.dll` |
 | 3 | Chega em `nnMain` sem crash             | ✅ | 2026-11-28: log `[phase 2] 288 static constructors` → `[phase 3] nnMain` (`build/run.log`); `nnMain` roda centenas de chamadas antes de parar |
-| 4 | Unity inicializa                        | em andamento | 2026-11-28: o player lê `boot.config`, monta `rom:` e o libil2cpp abre o `global-metadata.dat`; para na inicialização do IL2CPP (ver abaixo) |
+| 4 | Unity inicializa                        | em andamento (adiantado) | 2026-11-28: IL2CPP + GC inicializam; o player cria o device NVN/Vulkan, a janela (3 texturas 1920x1080) e 11 programas de shader; para na 1ª instrução NEON não traduzida (ver abaixo) |
 | 5 | Primeiro frame via Vulkan               | — | |
 | 6 | Logos / título com áudio                | — | |
 | 7 | Controle do Mario no mapa               | — | |
@@ -155,32 +155,43 @@ O que foi resolvido, na ordem em que o boot parou:
 | 8 | `[libil2cpp] ERROR: Could not open rom:/Data/Managed/Metadata/global-metadata.dat` | `nn::fs::IsMounted("rom")` respondia falso | `rom` conta como montado |
 | 9 | `StandardAllocator::Free: ... not a live block` (1ª hipótese) | `std::string` liftado alocava no host e liberava no jogo | símbolos do jogo vencem handlers do host em `sdk_host_call`; `strdup`/`posix_memalign` pelo alocador do jogo |
 
-**Onde está parado agora** (todos os 118 imports alcançados têm handler; 249 chamadas):
+| 10 | o mesmo `StandardAllocator::Free` (causa real) | **preempção de símbolos**: o `~basic_string` do sdk chama `operator delete` pela PLT (`sdk 0x53f27c: bl 0x5bad50`); no console o rtld liga essa PLT ao `_ZdlPv` do **main** (MemoryManager da Unity), mas o `sdklift` seguia a PLT até o `_ZdlPv` do próprio sdk (`b free`) | `sdklift.rs::resolve`: nome que o main define vence a definição do sdk (lê o `.dynsym` de `main.elf`) |
+| 11 | `HOST EXCEPTION` lendo página reservada, dentro de `f_71000a49e0` (laço de marcação do GC Boehm) | o `GET_MEM` do GC é `memalign(0x1000, n)` (`main 0x62cec0`); o handler herdado devolvia memória do `malloc` do Windows, com lixo, que o GC leu como descritores de objeto | `memalign` vai para o `aligned_alloc` do jogo (**hipótese** sobre o que o sdk faz no console) |
+
+**Onde está parado agora** (158 imports alcançados, 14 ainda sem handler):
 
 ```
-GUEST TRAP: nn::mem::StandardAllocator::Free: 0x725407b0 is not a live block of allocator 0x7103d832d0 (0x750053f27c)
-guest call stack: f_710007e330 <- f_7100067360 <- f_710005e35c <- f_7100058848 <- f_710003f580 <- f_71005b7100 <- nnMain
+UNTRANSLATED INSTRUCTION at 0x710052561c: 0ea0ac02 (simd-i3)
+guest call stack: f_7100525590 <- f_7100519ae8 <- f_7100519904 <- f_7100516604 <- ... <- f_7100484d90 <- nnMain
 ```
-Evidência do trace: `f_710007e330`... chama três vezes seguidas o destrutor de
-`std::string` (`D2Ev`, liftado do sdk) sobre o MESMO objeto de pilha
-(`x0=6f8ef888`, de `main 0x71000673e4`), com `x2` = 0x11, 0xf, 0. Na terceira o
-objeto está em "modo longo" com ponteiro `0x725407b0`, que não é do heap do
-jogo (o heap fica em `0x1420a0000+`). O endereço é idêntico em todas as
-execuções.
+Antes disso o log mostra: device NVN sobre Vulkan, `nvn_gl: window with 3
+textures (1920x1080 format 0x38)`, programas de shader #3..#11 recebidos como
+código de máquina Maxwell. Ou seja, a engine já está montando o renderizador.
 
-Hipóteses, por ordem de suspeita (nenhuma confirmada):
-1. o objeto é preenchido por uma função que devolve `std::string` por `x8`
-   (sret) e que na 3ª iteração falha/retorna cedo — olhar `0x7100067360`..
-   `0x71000673e4` no desmontador;
-2. mistura de implementações de `std::string`: alguns métodos são handlers do
-   host (`runtime/libcxx.c`, p.ex. `append(const char*)`) e outros agora são
-   liftados do sdk — se as duas não concordarem em algum detalhe do layout
-   (capacidade, flag de modo longo), o destrutor liftado lê lixo;
-3. uma das ~1 480 instruções NEON não traduzidas ou um bug do lifter nesse caminho
-   (menos provável: `guest_unimpl` pararia com mensagem própria).
-Para investigar: desmontar `0x71000673a0–0x7100067400` (precisa de backend de
-análise ou `llvm-objdump -d` do `targets/exefs/main.elf`) e ligar `WT_TRACE`
-mais detalhado em volta da chamada 246.
+Pendências visíveis nesse mesmo log (próximas paradas prováveis):
+- **NEON**: ~1 480 instruções sem tradução no lifter; a primeira alcançada é
+  `0x0ea0ac02` (classe `simd-i3`).
+- **14 imports sem handler** já chamados: `nn::os::TimedAcquireSemaphore`
+  (2,9 milhões de chamadas: alguma thread gira em falso), a API C `nnos*`
+  (`nnosCreateThread`, `nnosStartThread`, `nnosInitializeMutex`,
+  `nnosInitializeEvent`, `nnosWaitEvent`...), `nnsslInitialize`,
+  `nn::vi::GetDisplayVsyncEvent`.
+- **Shaders**: o tradutor Maxwell→GLSL não conhece `TXQ (b)` e `TEX (b)`
+  (7 fragment shaders) nem o caso "texture handle at constant buffer" (compute).
+- **NVN**: `nvnCommandBufferSetControlMemoryCallbackEnabled` e
+  `nvnCommandBufferSetProvokingVertexMode` sem implementação.
+- `FreeAddressRegion` recebe o endereço alinhado (`0x72180000`), não a base da
+  reserva (`0x72150000`): hoje o `VirtualFree` falha em silêncio (vazamento de
+  espaço de endereços, sem efeito funcional). A revisar.
+
+Ferramentas de depuração criadas nesta etapa (`runtime/hostrt.c`, `[stella]`):
+- numa violação de acesso, o relatório diz de quem é a memória (região do
+  `VirtualQuery` e, se for o heap do host, o bloco ocupado mais próximo);
+- `WT_CRASH_DUMP="21:4,13:8"`: despeja N palavras a partir do endereço em `xR`;
+- `WT_TRACE_RET=lo:hi` (hex): lista os imports que devolvem endereço na faixa.
+Para desmontar o jogo sem Ghidra: extrair o `.text` de `targets/exefs/main.elf`
+(offset `0x1000`) e usar `llvm-objcopy -I binary -O elf64-littleaarch64` +
+`llvm-objdump -d` (o `llvm-objdump` recusa os nossos ELFs: "invalid section index").
 
 Pontos a revisar depois (atalhos conscientes, todos comentados no código):
 `IsMounted` só conhece `rom`; `GetRamDiskBufferSize` e `NotNullImpl` são
@@ -219,12 +230,11 @@ Nada foi compilado ainda (marco 2 continua aberto).
 
 ## Próximos 3 passos
 
-1. Resolver o `StandardAllocator::Free` acima (desmontar o trecho com
-   `llvm-objdump -d --start-address=0x67360 --stop-address=0x67400` sobre
-   `analysis/elf/main.elf`, endereços relativos) e seguir o ciclo até os logs do
-   player da Unity (marco 4).
-2. Implementar as ~1 480 instruções NEON que faltam no lifter, com testes, e
-   escrever os capítulos 4 (lifter) e 5 (HLE) — o material já está nesta tabela.
-3. Fase 2 formal: `docs/hle_gap.md` a partir de `runtime/gen/imports_all.txt` e
-   da auditoria `WT_STRICT=report` (hoje: 600 e poucos imports sem handler,
-   quase todos nunca alcançados).
+1. Implementar no lifter as instruções NEON que faltam (~1 480, começando pela
+   classe `simd-i3`, encoding `0x0ea0ac02`), com testes no `lifter-check`;
+   exige `lift` + `compile` de novo (~9 min).
+2. Handlers para os 14 imports já alcançados (`TimedAcquireSemaphore`, API C
+   `nnos*`, `nnsslInitialize`, `GetDisplayVsyncEvent`) e as 2 funções NVN.
+3. Tradutor de shaders: `TXQ (b)` / `TEX (b)`; depois disso o marco 5 (primeiro
+   frame) fica ao alcance. Em paralelo: capítulos 4 (lifter) e 5 (HLE), que
+   continuam devendo.
