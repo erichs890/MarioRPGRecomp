@@ -24,8 +24,8 @@ _Última atualização: 2026-11-28 (sessão 1, fim)_
 | 5 | Primeiro frame via Vulkan               | ✅ (com ressalva) | 2026-11-29: Vulkan mostra "Loading...", título, menu e vídeo de abertura, mas só com `WT_VK_MISSING=warn` (3 recursos faltando; ver abaixo). OpenGL: o mesmo, sem ressalva |
 | 6 | Logos / título com áudio                | parcial | 2026-11-28: tela de título, menu de dificuldade e vídeo de abertura aparecem (OpenGL); som não conferido e o jogo avança sozinho (ver abaixo) |
 | 7 | Controle do Mario no mapa               | ✅ (com ressalva) | 2026-11-29: primeira sala (castelo do Bowser) em tempo real a 60 fps, com a interface; o analógico programado (`WT_SCRIPT`) move o Mario. Ressalvas: só entrada programada foi testada; no Vulkan depende de `WT_VK_MISSING=warn`; no OpenGL o Mario sai em silhueta |
-| 8 | Batalha completa                        | — | |
-| 9 | Salvar e carregar                       | — | |
+| 8 | Batalha completa                        | ✅ (com ressalva) | 2026-11-29: primeira batalha (Terrapin) por roteiro: menu de batalha, ataque, "YOU WIN!" (Exp. 2, Coins 2), volta ao mapa. Vulkan com `WT_VK_MISSING=warn`; só entrada programada |
+| 9 | Salvar e carregar                       | ✅ (com ressalva) | 2026-11-29: o autosave é confirmado em `build/userdata/save` e a tela Load o mostra e carrega (Bowser's Keep, LV 1). Ressalvas: só o autosave foi testado (não o save manual); a data sai em 1970 |
 | 10| Zerar um capítulo                       | — | |
 
 ## Fase 0 — Inventário
@@ -191,15 +191,26 @@ dados do cabeçalho. Limite do teste: `tools/lifter-check` (comparação contra 
 
 | 21 | Vulkan parava no primeiro draw | (a) ignorava os binds separados; (b) o jogo desenha com **quads** (primitiva 7 da NVN), que o Vulkan não tem; (c) shaders maiores copiam o handle (`MOV rH, rOutro`) ou montam o par na ordem inversa; (d) `TLD (b)` | (a) `VStage.nsep` + `sep_apply` (os pares vão também no registro em disco; `MX_VK_VERSION` 26); (b) quads viram um draw indexado de triângulos (`quad_indices`); (c) `handle_words` segue cópias e `LOP.OR` em qualquer combinação; (d) `TLD (b)` pelo `op_tld` |
 
-**Onde está parado agora — dentro do jogo: a primeira sala, com o Mario andando**
+**Onde está parado agora — batalha e save funcionam por roteiro**
 
-Roteiro usado (`tools/run.sh 115 WT_VK_MISSING=warn "WT_SCRIPT=10:Z 14:Z 30:! 32+1.5:! 36:! 40:Z ... 100+2.5:r" WT_SHOT=5400 WT_SHOT_EVERY=500`):
-A no título, A no menu de dificuldade, `+` para pular a abertura em vídeo, A nos diálogos, depois analógico para a direita.
-- depois do vídeo vem uma cena em tempo real (a ponte do castelo: mais de 1 500 draws por quadro, 60 fps) e então a
-  primeira sala jogável, com a interface (Items / Special / Menu, HP 20/20, flor 10/10);
-- o Mario **anda**: com `r` por 2,5 s ele sai do tapete e vai até as estátuas (quadro 6500 no Vulkan); no OpenGL,
-  `r` e depois `d` o levam do centro do tapete à borda da frente;
-- por volta de t = 92 s o jogo chama `nn::fs::Commit` (grava dados de save) — sem handler; ver abaixo.
+Roteiros usados (Vulkan, `WT_VK_MISSING=warn`; cada passo é `segundo[+duração]:teclas`):
+- jogo novo: `10:Z 14:Z 30:! 32+1.5:! 36:! 40:Z ... 92:Z` — título, dificuldade, pular o vídeo, diálogos; chega à
+  primeira sala e, por volta de t = 92 s, grava o **autosave**;
+- continuar: `12:Z 18:Z 24:Z` — título → tela Load (mostra o autosave "Bowser's Keep", LV 1, tempo de jogo) →
+  "Start from this save data?" → Yes → de volta à sala;
+- andar e lutar: `34+3:ur 39+3:u 44+3:r` leva o Mario pela porta vermelha até a sala seguinte, onde um Terrapin o
+  alcança; depois `Z` a cada 3 s: menu de batalha (Item / Special / Attack / Other), ataque, "YOU WIN! Exp. 2
+  Coins 2", volta ao mapa.
+
+O que foi preciso: `nn::fs::Commit(const char *)` (o runtime tinha o handler sob o nome antigo `CommitSaveData`) e
+`Enter / LeaveExitRequestHandlingSection`. O save usa o diário que o runtime já tinha (`build/userdata/save` é o
+estado confirmado; `save.work.<pid>` o trabalho em andamento).
+
+Pendências desta etapa:
+- a **data do autosave** aparece como `01/03/1970 00:58`: registrei `nn::time::ToPosixTime` e
+  `std::chrono::system_clock::now`, mas não mudou — o carimbo vem de outra função, não identificada;
+- só o **autosave** foi testado; o save manual (blocos de save no mapa) não;
+- tudo com entrada programada; teclado real, controle físico e som seguem sem conferir.
 
 Diferença entre os renderizadores nesta cena:
 - **Vulkan** (`WT_VK_MISSING=warn`): o Mario aparece correto e colorido. Faltam, com aviso no log:

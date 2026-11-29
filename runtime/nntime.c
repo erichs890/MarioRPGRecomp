@@ -449,6 +449,9 @@ static const ImportDef time_imports[] = {
     {T("23StandardUserSystemClock14GetCurrentTimeEPNS0_9PosixTimeE"), time_GetCurrentTime},
     {T("26StandardNetworkSystemClock14GetCurrentTimeEPNS0_9PosixTimeE"), time_GetCurrentTime},
     {T("14ToCalendarTimeEPNS0_12CalendarTimeEPNS0_22CalendarAdditionalInfoERKNS0_9PosixTimeE"), time_ToCalendarTime},
+    /* [stella] o handler ja existia (usado so pelo auto-teste); o Super Mario RPG importa esta funcao para carimbar o save:
+     * sem ela a data do save saia 01/01/1970 */
+    {T("11ToPosixTimeEPiPNS0_9PosixTimeEiRKNS0_12CalendarTimeE"), time_ToPosixTime},
 };
 
 void register_time_imports(void) {

@@ -250,6 +250,20 @@ int oe_exit_request(void) {                              /* display.c, window th
     oe_push(OE_MSG_EXIT_REQUEST);
     return 1;
 }
+/* [stella] void nn::oe::EnterExitRequestHandlingSection() / LeaveExitRequestHandlingSection(): o jogo cerca com elas os
+ * trechos que nao podem ser interrompidos (gravar o save, main 0x2101f50). Enquanto o contador esta acima de zero, fechar a
+ * janela nao encerra o processo: vira a mensagem MessageExitRequest (oe_exit_request, acima). Ao sair da ultima secao com
+ * um pedido de saida pendente, o processo termina, como a regra do console descrita acima. */
+static void oe_EnterExitSection(Ctx *c) { (void)c; EnterCriticalSection(&g_oe_lock); g_oe_exit_locked++; LeaveCriticalSection(&g_oe_lock); }
+static void oe_LeaveExitSection(Ctx *c) {
+    (void)c;
+    int quit;
+    EnterCriticalSection(&g_oe_lock);
+    if (g_oe_exit_locked > 0) g_oe_exit_locked--;
+    quit = g_oe_exit_locked == 0 && g_oe_exit_requested;
+    LeaveCriticalSection(&g_oe_lock);
+    if (quit) { printf("nn::oe: saida pedida durante uma secao protegida; a secao terminou, encerrando\n"); fflush(stdout); ExitProcess(0); }
+}
 static void oe_TryPopNotificationMessage(Ctx *c) {       /* (uint32_t *out) -> bool */
     uint64_t out = A0;
     int got = 0;
@@ -391,6 +405,7 @@ static void socket_swap32(Ctx *c) { RET(bswap32((uint32_t)A0)); }
 
 /* Replace whatever is registered: exact SDK behaviour for one small class (see nn::err above). */
 static const ImportDef replace_imports[] = {
+    {"_ZN2nn2oe31EnterExitRequestHandlingSectionEv", oe_EnterExitSection}, {"_ZN2nn2oe31LeaveExitRequestHandlingSectionEv", oe_LeaveExitSection},      /* [stella] */
     {"_ZN2nn2oe25TryPopNotificationMessageEPj", oe_TryPopNotificationMessage}, {"_ZN2nn2oe20GetCurrentFocusStateEv", oe_GetCurrentFocusState},
     {"_ZN2nn2oe20SetFocusHandlingModeENS0_17FocusHandlingModeE", oe_SetFocusHandlingMode},
     {"_ZN2nn2oe42SetOperationModeChangedNotificationEnabledEb", oe_SetOperationModeChangedNotificationEnabled},

@@ -181,3 +181,10 @@ Alterações em arquivos copiados (marcadas `[stella]`):
 - `runtime/mx_translate.c`: `handle_words` (substitui o casamento fixo de `sep_unit`), `TLD (b)`.
 - Arquivos novos (próprios): `tools/launcher/` (launcher nativo do Windows, sem relação de código com o launcher do
   Witch-Time), `jogar.bat`; `tools/run.sh` roda com `WT_SHOW=0`.
+
+### 2026-11-29 — save e relógio
+
+- `runtime/nnfs.c`: nomes `nn::fs::Commit(const char *)` e `Commit(const char *const *, int)` (`fs_CommitMany`).
+- `runtime/nnmisc.c`: `nn::oe::EnterExitRequestHandlingSection` / `LeaveExitRequestHandlingSection`.
+- `runtime/nntime.c`: `nn::time::ToPosixTime` registrado (o handler já existia).
+- `runtime/stella_imports.c` (próprio): `std::chrono::system_clock::now`.

@@ -932,6 +932,19 @@ static void fs_Unmount(Ctx *c) {                         /* (const char *name): 
     } else trace_printf("     fs unmount \"%s\": not mounted\n", name ? name : "(null)");
     fs_unlock();
 }
+static void fs_Commit(Ctx *c);
+/* [stella] Result nn::fs::Commit(const char *const *mountNames, int count): confirma varios mounts de uma vez. Aqui, um por
+ * um, parando no primeiro erro (no console a operacao e atomica entre eles; com um unico mount de save nao ha diferenca). */
+static void fs_CommitMany(Ctx *c) {
+    uint64_t names = A0;
+    int n = (int)A1;
+    for (int i = 0; i < n; i++) {
+        c->x[0] = rd64(names + 8ull * i);
+        fs_Commit(c);
+        if (c->x[0]) return;
+    }
+    RET(0);
+}
 static void fs_EnsureSaveData(Ctx *c) {                  /* (const Uid &): creates the user's save data if there is none */
     char dir[MAX_PATH];
     save_dir(dir, "save");
@@ -1652,7 +1665,9 @@ static const ImportDef fs_imports[] = {
      * FlushFile, SetFileSize */
     {FS("8MountRomEPKc"), fs_MountRom}, {FS("18IsSaveDataExistingENS_13ApplicationIdERKNS_7account3UidE"), fs_IsSaveDataExisting},
     {FS("9FlushFileENS0_10FileHandleE"), fs_FlushFile}, {FS("11SetFileSizeENS0_10FileHandleEl"), fs_SetFileSize},
-    {FS("14CommitSaveDataEPKc"), fs_Commit},       /* [Recomps#1] SDK 3.6.0: CommitSaveData(mount name) = Commit(mount name) for a save-data mount */
+    {FS("14CommitSaveDataEPKc"), fs_Commit},
+    {FS("6CommitEPKc"), fs_Commit},                 /* [stella] o nome que o Super Mario RPG importa: nn::fs::Commit(const char *mount) */
+    {FS("6CommitEPKPKci"), fs_CommitMany},          /* [stella] nn::fs::Commit(const char *const *mounts, int count) */       /* [Recomps#1] SDK 3.6.0: CommitSaveData(mount name) = Commit(mount name) for a save-data mount */
     {FS("8OpenFileEPNS0_10FileHandleEPKci"), fs_OpenFile}, {FS("9CloseFileENS0_10FileHandleE"), fs_CloseFile},
     {FS("8ReadFileENS0_10FileHandleElPvm"), fs_ReadFile}, {FS("8ReadFileEPmNS0_10FileHandleElPvm"), fs_ReadFileCount},
     {FS("9WriteFileENS0_10FileHandleElPKvmRKNS0_11WriteOptionE"), fs_WriteFile}, {FS("11GetFileSizeEPlNS0_10FileHandleE"), fs_GetFileSize},

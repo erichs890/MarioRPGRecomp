@@ -419,6 +419,14 @@ static void c_longjmp(Ctx *c) {
     guest_trap("longjmp without an active setjmp", c->x[30] - 4);
 }
 
+/* std::chrono::system_clock::now() (libc++): devolve um time_point cujo valor e o numero de MICROSSEGUNDOS desde
+ * 1970-01-01 UTC, num inteiro de 64 bits (em x0). FILETIME do Windows conta intervalos de 100 ns desde 1601-01-01. */
+static void chrono_system_clock_now(Ctx *c) {
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    uint64_t t = ((uint64_t)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
+    RET((t - 116444736000000000ull) / 10);
+}
 static void c_puts(Ctx *c) { printf("[jogo] %s\n", STRP(0)); RET(0); }
 static void c_fputc(Ctx *c) { putchar((int)A0); RET(A0 & 0xff); }
 static void m_ldexp(Ctx *c) { double r = ldexp(D0, (int)A0); vzero(&c->v[0]); D0 = r; }
@@ -549,7 +557,7 @@ static const ImportDef stella_imports[] = {
     {"nnosSleepThread", nnos_SleepThread}, {"nnosInitializeMutex", nnos_InitializeMutex}, {"nnosFinalizeMutex", nnos_FinalizeMutex},
     {"nnosLockMutex", nnos_LockMutex}, {"nnosUnlockMutex", nnos_UnlockMutex}, {"nnosInitializeEvent", nnos_InitializeEvent},
     {"nnosFinalizeEvent", nnos_FinalizeEvent}, {"nnosSignalEvent", nnos_SignalEvent}, {"nnosWaitEvent", nnos_WaitEvent},
-    {"nnsslInitialize", ssl_Initialize}, {"getenv", c_getenv}, {"stat", c_stat}, {"longjmp", c_longjmp},
+    {"nnsslInitialize", ssl_Initialize}, {"getenv", c_getenv}, {"stat", c_stat}, {"_ZNSt3__16chrono12system_clock3nowEv", chrono_system_clock_now}, {"longjmp", c_longjmp},
     {"_ZN2nn4diag12GetBacktraceEPmi", diag_GetBacktrace}, {"_ZN2nn2oe25GetProgramTotalActiveTimeEv", oe_GetProgramTotalActiveTime},
     {"_ZN2nn2vi20GetDisplayVsyncEventEPNS_2os15SystemEventTypeEPNS0_7DisplayE", vi_GetDisplayVsyncEvent},
     {"puts", c_puts}, {"fputc", c_fputc}, {"ldexp", m_ldexp}, {"ldexpf", m_ldexpf},
