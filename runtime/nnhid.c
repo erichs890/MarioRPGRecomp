@@ -737,6 +737,28 @@ static void hid_GetTouchScreenState(Ctx *c) {               /* docked console: t
     memset((void *)(uintptr_t)A0, 0, 0x290);
     wr64(A0, (uint64_t)InterlockedIncrement64(&g_sampling));
 }
+/* [stella] int nn::hid::GetNpadStates(NpadXxxState *out, int count, const NpadIdType &id) e
+ * int nn::hid::GetTouchScreenStates<16>(TouchScreenState<16> *out, int count): as formas "historico". O console guarda
+ * as ultimas amostras e devolve ate `count` delas, da mais nova para a mais antiga, e o numero devolvido. A Unity
+ * chama as duas a cada quadro com count = 16 (main 0x6d2a30, 0x6d1d28) e usa o numero de amostragem para saber o que
+ * e novo. Aqui devolvemos UMA amostra, a atual (a mesma que GetNpadState daria): o jogo ve o estado de agora; o que se
+ * perde sao toques mais curtos que um quadro. */
+static void hid_GetNpadStates_FullKey(Ctx *c) {
+    if ((int)A1 < 1) { RET(0); return; }
+    uint32_t id = rd32(A2);
+    fill_pad(A0, id, 1); pad_gate(A0, id);
+    RET(1);
+}
+static void hid_GetNpadStates_Other(Ctx *c) {
+    if ((int)A1 < 1) { RET(0); return; }
+    fill_pad(A0, rd32(A2), 0);
+    RET(1);
+}
+static void hid_GetTouchScreenStates16(Ctx *c) {
+    if ((int)A1 < 1) { RET(0); return; }
+    hid_GetTouchScreenState(c);                      /* escreve em A0: nenhuma toque (console na base) e a amostragem seguinte */
+    RET(1);
+}
 /* InitializeKeyboard() / GetKeyboardState(KeyboardState *). [sdk 0x202060]: the state is 0x30 bytes copied from the shared
  * memory ring (+0 sampling number, then modifiers and the 256-bit key set [doc]). The PC keyboard already drives the
  * controller (WT_KEYBOARD_PLAYER, nnpad_sdl.c), so the Switch keyboard reports no keys held. */
@@ -1171,6 +1193,10 @@ static const ImportDef hid_imports[] = {
     {H("22SetSupportedNpadIdTypeEPKjm"), hid_SetSupportedNpadIdType}, {H("18SetNpadJoyHoldTypeENS0_15NpadJoyHoldTypeE"), hid_joycon_only},
     {H("15GetNpadStyleSetERKj"), hid_GetNpadStyleSet},
     {H("12GetNpadStateEPNS0_16NpadFullKeyStateERKj"), hid_GetNpadState_FullKey},
+    {H("13GetNpadStatesEPNS0_16NpadFullKeyStateEiRKj"), hid_GetNpadStates_FullKey},      /* [stella] */
+    {H("13GetNpadStatesEPNS0_16NpadJoyDualStateEiRKj"), hid_GetNpadStates_Other}, {H("13GetNpadStatesEPNS0_16NpadJoyLeftStateEiRKj"), hid_GetNpadStates_Other},
+    {H("13GetNpadStatesEPNS0_17NpadJoyRightStateEiRKj"), hid_GetNpadStates_Other}, {H("13GetNpadStatesEPNS0_17NpadHandheldStateEiRKj"), hid_GetNpadStates_Other},
+    {H("20GetTouchScreenStatesILm16EEEiPNS0_16TouchScreenStateIXT_EEEi"), hid_GetTouchScreenStates16},      /* [stella] */
     {H("12GetNpadStateEPNS0_16NpadJoyDualStateERKj"), hid_GetNpadState_Other},
     {H("12GetNpadStateEPNS0_16NpadJoyLeftStateERKj"), hid_GetNpadState_Other},
     {H("12GetNpadStateEPNS0_17NpadJoyRightStateERKj"), hid_GetNpadState_Other},

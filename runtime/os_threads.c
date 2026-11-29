@@ -447,6 +447,8 @@ static void os_SetThreadName(Ctx *c) {               /* the guest string may be 
     obj(A0)->name = (uint64_t)(uintptr_t)copy;
     wr64(A0 + 0x1a8, (uint64_t)(uintptr_t)copy);   /* [Recomps#1] the name pointer GetThreadNamePointer reads [sdk 0x89174] */
 }
+/* [stella] const char *nn::os::GetThreadNamePointer(const ThreadType *): o ponteiro que SetThreadName guardou em +0x1a8 */
+static void os_GetThreadNamePointer(Ctx *c) { uint64_t p = rd64(A0 + 0x1a8); RET(p ? p : (uint64_t)(uintptr_t)""); }
 static void os_GetCurrentThread(Ctx *c) { RET(t_thread ? t_thread : (uint64_t)g_main_thread); }
 static Obj *thread_obj(uint64_t key);
 /* [stella] nn::os::GetCurrentStackInfo(uintptr_t *outStack, size_t *outSize): the lowest address and the size of the
@@ -814,6 +816,7 @@ static const ImportDef thread_imports[] = {
     {OS("16GetThreadContextEPNS0_24ThreadContextInfoAarch64EPKNS0_10ThreadTypeE"), os_GetThreadContext},   /* [stella] */
     {OS("17GetThreadCoreMaskEPiPmPKNS0_10ThreadTypeE"), os_GetThreadCoreMask},                  /* [stella] */
     {OS("20SetThreadNamePointerEPNS0_10ThreadTypeEPKc"), os_SetThreadName},                     /* [stella] */
+    {OS("20GetThreadNamePointerEPKNS0_10ThreadTypeE"), os_GetThreadNamePointer},                /* [stella] */
     {OS("19InitializeMultiWaitEPNS0_13MultiWaitTypeE"), mw_init}, {OS("17FinalizeMultiWaitEPNS0_13MultiWaitTypeE"), nothing},
     {OS("25InitializeMultiWaitHolderEPNS0_19MultiWaitHolderTypeEPNS0_9EventTypeE"), mw_holder_init},
     {OS("23FinalizeMultiWaitHolderEPNS0_19MultiWaitHolderTypeE"), nothing},

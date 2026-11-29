@@ -13,6 +13,7 @@ use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 
 /// [witchtime] Game functions whose direct calls (BL) go to a host function instead (runtime/game_shim_eh.c); the lifted
 /// body stays (indirect calls, the check WT_HOSTFN_CHECK=1). 0x7100b382c0: splits a 32-bit value into its even and odd
@@ -476,11 +477,35 @@ struct FullEnv {
     wanted: Vec<i64>,
     wanted_set: HashSet<i64>,
     overrides: HashMap<i64, &'static str>,
+    /// [stella] the PLT stubs of `setjmp` (see `setjmp_stubs`)
+    setjmp: Arc<HashSet<i64>>,
+}
+
+/// [stella] Addresses of main's PLT stubs for the import `setjmp`.
+///
+/// A `bl setjmp` cannot be an ordinary import call: the handler would return, and its host frame would be gone when a
+/// later longjmp wants to "return from setjmp a second time". The call is lifted instead to the macro STELLA_SETJMP
+/// (runtime/rt_stella.h), which runs the HOST's setjmp inside the lifted function that contains the call. That host
+/// function stays on the host stack for as long as the guest function is alive, which is exactly as long as C allows a
+/// longjmp to that jmp_buf. (`_setjmp`, the one Boehm's GC uses to spill registers, stays an import: nobody jumps to it.)
+fn setjmp_stubs(im: &Image) -> HashSet<i64> {
+    let mut plt = Plt::new();
+    let mut out = HashSet::new();
+    let mut a = im.base;
+    while a + 16 <= im.text_end() {
+        // a stub ends in `br x17`: test that word first, so the PLT look-up (and its cache) is only used on stubs
+        if im.word(a + 12) == 0xd61f0220 && plt.symbol(im, a).as_deref() == Some("setjmp") {
+            out.insert(a);
+        }
+        a += 16;
+    }
+    out
 }
 
 impl FullEnv {
-    fn new(b3: bool) -> FullEnv {
+    fn new(b3: bool, setjmp: &Arc<HashSet<i64>>) -> FullEnv {
         FullEnv {
+            setjmp: setjmp.clone(),
             wanted: Vec::new(),
             wanted_set: HashSet::new(),
             overrides: if b3 { HOST_OVERRIDES.iter().cloned().collect() } else { HashMap::new() },
@@ -497,6 +522,9 @@ impl CallEnv for FullEnv {
     fn call(&mut self, target: i64) -> String {
         if let Some(n) = self.overrides.get(&target) {
             return format!("h_{}(c);", n);
+        }
+        if self.setjmp.contains(&target) {
+            return "STELLA_SETJMP(c);".into(); // [stella] rt_stella.h
         }
         self.want(target);
         format!("f_{}(c);", hx(target))
@@ -637,6 +665,7 @@ pub fn lift_main(im: &Image, outdir: &Path, log: &mut dyn FnMut(String)) -> Resu
         starts: &starts,
         eh: &info,
     };
+    let setjmp = Arc::new(setjmp_stubs(im)); // [stella]
     let mut known: HashSet<i64> = starts.iter().cloned().collect();
     let mut pending: Vec<i64> = starts.clone();
     let mut all_funcs: Vec<i64> = Vec::new();
@@ -647,7 +676,7 @@ pub fn lift_main(im: &Image, outdir: &Path, log: &mut dyn FnMut(String)) -> Resu
         let results: Vec<(usize, usize, Vec<i64>)> = pending
             .par_chunks(400)
             .map(|part| {
-                let (mut plt, mut env) = (Plt::new(), FullEnv::new(im.b3));
+                let (mut plt, mut env) = (Plt::new(), FullEnv::new(im.b3, &setjmp));
                 let (mut n, mut b) = (0, 0);
                 for &a in part {
                     let (_, k, kb, _) = lift_function(&cx, &mut plt, &mut env, a);
@@ -697,7 +726,7 @@ pub fn lift_main(im: &Image, outdir: &Path, log: &mut dyn FnMut(String)) -> Resu
     let written: Vec<Result<(String, bool, Vec<(i64, i64)>), String>> = jobs
         .par_iter()
         .map(|(name, entries)| {
-            let (mut plt, mut env) = (Plt::new(), FullEnv::new(im.b3));
+            let (mut plt, mut env) = (Plt::new(), FullEnv::new(im.b3, &setjmp));
             let mut texts = Vec::with_capacity(entries.len());
             let mut resume = Vec::new();
             for &a in entries {

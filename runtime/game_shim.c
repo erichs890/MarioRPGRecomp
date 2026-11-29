@@ -5,6 +5,7 @@
  * import from the exe, so the six host functions the lifted code calls are forwarded through
  * pointers the exe hands over once at start-up (gamedll.c). */
 #include "runtime.h"
+#include "rt_ext.h"      /* [stella] StellaJmp (rt_stella.h) */
 
 typedef struct {
     void (*call_indirect)(Ctx *, uint64_t);
@@ -17,6 +18,8 @@ typedef struct {
     void (*sdk_host_call)(Ctx *, int);
     void (*sdk_trap_call)(Ctx *, const char *);
     void (*ach_event)(int, uint32_t, const char *, const char *, uint32_t);  /* [witchtime] Recomp Achievements (achievements.c) */
+    StellaJmp *(*stella_jmp_record)(Ctx *);          /* [stella] setjmp / longjmp do jogo (rt_stella.h) */
+    void (*stella_jmp_landed)(Ctx *, StellaJmp *);
 } GameHost;
 
 typedef struct {
@@ -34,6 +37,8 @@ void guest_trap(const char *what, uint64_t addr) { host.guest_trap(what, addr); 
 void guest_unimpl(uint64_t pc, uint32_t insn, const char *what) { host.guest_unimpl(pc, insn, what); }
 void guest_svc(Ctx *c, uint32_t number) { host.guest_svc(c, number); }
 void stx_diag(Ctx *c, uint64_t a, uint64_t expected, uint64_t seen, uint64_t v, int bits) { host.stx_diag(c, a, expected, seen, v, bits); }
+StellaJmp *stella_jmp_record(Ctx *c) { return host.stella_jmp_record(c); }                 /* [stella] */
+void stella_jmp_landed(Ctx *c, StellaJmp *r) { host.stella_jmp_landed(c, r); }             /* [stella] */
 #if defined(_WIN32) || defined(__ANDROID__)
 /* [witchtime] the lifted sdk (gen/sdklift_gen.c) is linked into game.dll with the player's other tables (runtime/split);
  * on Linux game.so finds these three in the runtime when it is loaded. Android's linker resolves every symbol of game.so

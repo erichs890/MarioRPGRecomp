@@ -284,7 +284,10 @@ static void audio_OpenDefaultAudioOut(Ctx *c) {       /* (AudioOut *, nn::os::Sy
     g_event = A1;
     g_rate = want_rate ? (int)want_rate : 48000;
     const char *env = getenv("WT_AUDIO_CHANNELS");
-    g_channels = want_channels == 6 && env && atoi(env) == 6 ? 6 : 2;
+    /* [stella] o CRI Atom do nosso jogo pede 6 canais e para num assert se receber outro numero
+     * (crinc_voice_switch.cpp:411: GetAudioOutChannelCount == max_channels). Concedemos os 6 e o lado do host mistura
+     * para estereo (ja existia, atras de WT_AUDIO_CHANNELS=6). WT_AUDIO_CHANNELS=2 volta ao comportamento herdado. */
+    g_channels = want_channels == 6 && !(env && atoi(env) == 2) ? 6 : 2;
     g_head = g_tail = g_rel_head = g_rel_tail = g_relc = g_out = 0;
     g_frames_submitted = 0;
     g_started = 0;
@@ -381,6 +384,14 @@ static uint8_t g_own_event[0x40];
 static void audio_OpenDefaultAudioOut13(Ctx *c) { c->x[2] = c->x[1]; c->x[1] = (uint64_t)(uintptr_t)g_own_event; audio_OpenDefaultAudioOut(c); }
 static void audio_GetAudioOutState(Ctx *c) { RET(g_started ? 0 : 1); }        /* AudioOutState: 0 started, 1 stopped */
 static void audio_GetAudioOutChannelCount(Ctx *c) { RET(g_channels); }
+/* [stella] consultas simples que o CRI Atom faz logo depois de abrir a saida (main 0x15193d8...).
+ * nn::audio::SampleFormat: 1 = PcmInt8, 2 = PcmInt16, 3 = PcmInt24, 4 = PcmInt32, 5 = PcmFloat (HIPOTESE para os
+ * valores fora de PcmInt16, que e o unico que entregamos). */
+static void audio_GetAudioOutSampleRate(Ctx *c) { RET((uint64_t)g_rate); }
+static void audio_GetAudioOutSampleFormat(Ctx *c) { RET(2); }
+static void audio_GetSampleByteSize(Ctx *c) { uint32_t f = (uint32_t)A0; RET(f == 1 ? 1 : f == 2 ? 2 : f == 3 ? 3 : f == 4 || f == 5 ? 4 : 0); }
+static void audio_GetAudioOutBufferDataSize(Ctx *c) { RET(rd64(A0 + BUF_SIZE)); }
+static void audio_GetActiveAudioDeviceChannelCountForOutput(Ctx *c) { RET(6); }      /* console na base, saida HDMI 5.1; misturamos para estereo no host */
 
 static void audio_SetAudioOutBufferInfo(Ctx *c) {     /* (AudioOutBuffer *, void *data, size_t capacity, size_t dataSize) */
     wr64(A0 + BUF_NEXT, 0);
@@ -791,6 +802,12 @@ static void opus_constructor(Ctx *c) {                /* HardwareOpusDecoder(int
 static const ImportDef audio_imports[] = {
     {AU("27InitializeAudioOutParameterEPNS0_17AudioOutParameterE"), audio_InitializeAudioOutParameter},
     {AU("19OpenDefaultAudioOutEPNS0_8AudioOutERKNS0_17AudioOutParameterE"), audio_OpenDefaultAudioOut13},      /* [witchtime] */
+    /* [stella] a forma com evento (AudioOut *, nn::os::SystemEvent *, const AudioOutParameter &), que o CRI Atom do nosso
+     * jogo usa (main 0x151939c); o handler ja existia, faltava este nome */
+    {AU("19OpenDefaultAudioOutEPNS0_8AudioOutEPNS_2os11SystemEventERKNS0_17AudioOutParameterE"), audio_OpenDefaultAudioOut},
+    {AU("21GetAudioOutSampleRateEPKNS0_8AudioOutE"), audio_GetAudioOutSampleRate}, {AU("23GetAudioOutSampleFormatEPKNS0_8AudioOutE"), audio_GetAudioOutSampleFormat},      /* [stella] */
+    {AU("17GetSampleByteSizeENS0_12SampleFormatE"), audio_GetSampleByteSize}, {AU("25GetAudioOutBufferDataSizeEPKNS0_14AudioOutBufferE"), audio_GetAudioOutBufferDataSize},
+    {AU("41GetActiveAudioDeviceChannelCountForOutputEv"), audio_GetActiveAudioDeviceChannelCountForOutput},
     {AU("16GetAudioOutStateEPKNS0_8AudioOutE"), audio_GetAudioOutState},                                         /* [witchtime] */
     {AU("23GetAudioOutChannelCountEPKNS0_8AudioOutE"), audio_GetAudioOutChannelCount},
     {AU("21SetAudioOutBufferInfoEPNS0_14AudioOutBufferEPvmm"), audio_SetAudioOutBufferInfo},

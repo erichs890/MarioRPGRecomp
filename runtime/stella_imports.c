@@ -362,6 +362,63 @@ static void oe_GetProgramTotalActiveTime(Ctx *c) {
     RET((uint64_t)((double)(now.QuadPart - t0.QuadPart) * 1e9 / (double)fq.QuadPart));
 }
 
+/* ------------------------------------------------------------------------------------------------------------------
+ * setjmp / longjmp do jogo — a explicação do desenho está em rt_stella.h (macro STELLA_SETJMP).
+ * Aqui fica a lista de registros de cada thread. Um registro vale enquanto a função do jogo que chamou setjmp estiver
+ * viva. Não há aviso quando ela retorna, então a limpeza é feita no setjmp seguinte: a pilha do jogo cresce para
+ * BAIXO, logo um registro feito com sp MENOR que o sp atual pertence a uma função que já retornou.
+ * (Só comparamos pilhas próximas, 64 MB, para não confundir pilhas diferentes numa thread que troca de fibra.) */
+#include "rt_ext.h"
+static _Thread_local StellaJmp **t_jmps;
+static _Thread_local int t_jmp_n, t_jmp_cap;
+int os_gc_in_host(void);            /* os_threads.c */
+void os_gc_leave_host(void);
+
+StellaJmp *stella_jmp_record(Ctx *c) {
+    uint64_t buf = c->x[0], sp = c->x[31];
+    int keep = 0;
+    for (int i = 0; i < t_jmp_n; i++) {
+        StellaJmp *r = t_jmps[i];
+        int dead = r->buf == buf || (r->x[12] < sp && sp - r->x[12] < (64ull << 20));
+        if (dead) _aligned_free(r); else t_jmps[keep++] = r;
+    }
+    t_jmp_n = keep;
+    if (t_jmp_n == t_jmp_cap) t_jmps = realloc(t_jmps, (size_t)(t_jmp_cap = t_jmp_cap ? t_jmp_cap * 2 : 16) * sizeof *t_jmps);
+    StellaJmp *r = _aligned_malloc(sizeof *r, 16);
+    memset(r, 0, sizeof *r);
+    r->buf = buf;
+    for (int i = 0; i < 12; i++) r->x[i] = c->x[19 + i];
+    r->x[12] = sp;
+    for (int i = 0; i < 8; i++) r->d[i] = c->v[8 + i].d[0];
+    r->in_import = c->in_import;
+    r->import_from = c->import_from;
+    t_jmps[t_jmp_n++] = r;
+    return r;
+}
+void stella_jmp_landed(Ctx *c, StellaJmp *r) {
+    for (int i = 0; i < 12; i++) c->x[19 + i] = r->x[i];
+    c->x[31] = r->x[12];
+    for (int i = 0; i < 8; i++) { c->v[8 + i].d[0] = r->d[i]; c->v[8 + i].d[1] = 0; }
+    c->x[0] = r->value;
+    c->in_import = r->in_import;
+    c->import_from = r->import_from;
+    /* o longjmp saiu de dentro de um handler (o do próprio longjmp) sem passar pelo fim dele: para o coletor de lixo
+     * a thread ainda constava como "dentro do host". Voltamos a código do jogo, então desfazemos isso aqui. */
+    if (os_gc_in_host()) os_gc_leave_host();
+}
+/* void longjmp(jmp_buf buf, int value) — não retorna. */
+static void c_longjmp(Ctx *c) {
+    uint64_t buf = A0;
+    for (int i = t_jmp_n - 1; i >= 0; i--) {
+        StellaJmp *r = t_jmps[i];
+        if (r->buf != buf) continue;
+        r->value = (uint32_t)A1 ? (uint32_t)A1 : 1;      /* longjmp(buf, 0) faz o setjmp devolver 1 (regra do C) */
+        longjmp(r->host, 1);
+    }
+    printf("stella_imports: longjmp para um jmp_buf (%llx) sem setjmp ativo nesta thread\n", (unsigned long long)buf);
+    guest_trap("longjmp without an active setjmp", c->x[30] - 4);
+}
+
 static void c_puts(Ctx *c) { printf("[jogo] %s\n", STRP(0)); RET(0); }
 static void c_fputc(Ctx *c) { putchar((int)A0); RET(A0 & 0xff); }
 static void m_ldexp(Ctx *c) { double r = ldexp(D0, (int)A0); vzero(&c->v[0]); D0 = r; }
@@ -492,7 +549,7 @@ static const ImportDef stella_imports[] = {
     {"nnosSleepThread", nnos_SleepThread}, {"nnosInitializeMutex", nnos_InitializeMutex}, {"nnosFinalizeMutex", nnos_FinalizeMutex},
     {"nnosLockMutex", nnos_LockMutex}, {"nnosUnlockMutex", nnos_UnlockMutex}, {"nnosInitializeEvent", nnos_InitializeEvent},
     {"nnosFinalizeEvent", nnos_FinalizeEvent}, {"nnosSignalEvent", nnos_SignalEvent}, {"nnosWaitEvent", nnos_WaitEvent},
-    {"nnsslInitialize", ssl_Initialize}, {"getenv", c_getenv}, {"stat", c_stat},
+    {"nnsslInitialize", ssl_Initialize}, {"getenv", c_getenv}, {"stat", c_stat}, {"longjmp", c_longjmp},
     {"_ZN2nn4diag12GetBacktraceEPmi", diag_GetBacktrace}, {"_ZN2nn2oe25GetProgramTotalActiveTimeEv", oe_GetProgramTotalActiveTime},
     {"_ZN2nn2vi20GetDisplayVsyncEventEPNS_2os15SystemEventTypeEPNS0_7DisplayE", vi_GetDisplayVsyncEvent},
     {"puts", c_puts}, {"fputc", c_fputc}, {"ldexp", m_ldexp}, {"ldexpf", m_ldexpf},

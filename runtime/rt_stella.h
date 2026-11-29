@@ -135,4 +135,32 @@ static inline uint32_t crc32_arm(uint32_t crc, uint64_t val, int bytes, uint32_t
     return crc;
 }
 
+/* ------------------------------------------------------------------------------------------------------------------
+ * setjmp / longjmp do jogo (o lifter troca cada `bl setjmp` do main por STELLA_SETJMP; ver lifter/eh.rs).
+ *
+ * setjmp "retorna duas vezes": uma na chamada (devolve 0) e outra quando alguém, mais fundo na pilha, chama
+ * longjmp(buf, v) (devolve v). Para isso funcionar no código traduzido, o setjmp do PC tem de ser chamado DENTRO da
+ * função C que contém a chamada original: ela continua na pilha do PC enquanto a função do jogo estiver viva, e o
+ * longjmp do PC desfaz todas as funções C que foram chamadas depois, exatamente como o longjmp do console faria com
+ * as funções do jogo. Um handler comum não serve: quando ele retorna, o quadro onde o setjmp foi chamado some.
+ *
+ * O que cada lado guarda:
+ *   - o PC guarda o estado dele em `host` (o jmp_buf de verdade);
+ *   - do jogo guardamos o que o setjmp do AArch64 guardaria: x19..x30, sp e d8..d15 (registradores "callee-saved").
+ * O registro (StellaJmp) fica numa lista por thread, do lado do runtime (stella_imports.c), achado pelo endereço do
+ * jmp_buf do jogo. As duas funções abaixo atravessam a fronteira game.dll -> runtime pelos ponteiros de game_shim.c. */
+#include <setjmp.h>
+typedef struct StellaJmp {
+    jmp_buf host;                /* estado do PC (precisa de alinhamento de 16: o registro é alocado alinhado) */
+    uint64_t buf;                /* endereço do jmp_buf do jogo que este registro representa */
+    uint64_t x[13];              /* x19..x30, sp */
+    uint64_t d[8];               /* d8..d15 */
+    uint64_t value;              /* o que o longjmp mandou devolver */
+    const char *in_import;       /* estado de diagnóstico do Ctx, restaurado na volta */
+    uint64_t import_from;
+} StellaJmp;
+StellaJmp *stella_jmp_record(Ctx *c);            /* x0 = jmp_buf do jogo; devolve o registro, já com os registradores salvos */
+void stella_jmp_landed(Ctx *c, StellaJmp *r);    /* um longjmp chegou: repõe registradores e põe o valor em x0 */
+#define STELLA_SETJMP(c) do { StellaJmp *j_ = stella_jmp_record(c); if (setjmp(j_->host)) stella_jmp_landed((c), j_); else (c)->x[0] = 0; } while (0)
+
 #endif

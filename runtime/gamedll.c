@@ -5,6 +5,7 @@
  *     -Ddyn_syms=(*game_dyn_syms_p) -Ddyn_sym_count=(*game_dyn_sym_count_p)
  * so the tables declared in runtime.h become pointers into the DLL, filled in here before main(). */
 #include "runtime.h"
+#include "rt_ext.h"      /* [stella] StellaJmp (rt_stella.h) */
 
 typedef struct {
     void (*call_indirect)(Ctx *, uint64_t);
@@ -17,6 +18,8 @@ typedef struct {
     void (*sdk_host_call)(Ctx *, int);
     void (*sdk_trap_call)(Ctx *, const char *);
     void (*ach_event)(int, uint32_t, const char *, const char *, uint32_t);  /* [witchtime] Recomp Achievements (achievements.c) */
+    StellaJmp *(*stella_jmp_record)(Ctx *);          /* [stella] game_shim.c */
+    void (*stella_jmp_landed)(Ctx *, StellaJmp *);
 } GameHost;
 
 typedef struct {
@@ -42,7 +45,8 @@ const DynSym (*game_dyn_syms_p)[];
 const int *game_dyn_sym_count_p;
 
 __attribute__((constructor)) static void bind_game(void) {
-    GameHost h = {call_indirect, host_import, guest_trap, guest_unimpl, guest_svc, stx_diag, sdk_dispatch, sdk_host_call, sdk_trap_call, achievements_event};
+    GameHost h = {call_indirect, host_import, guest_trap, guest_unimpl, guest_svc, stx_diag, sdk_dispatch, sdk_host_call, sdk_trap_call, achievements_event,
+                  stella_jmp_record, stella_jmp_landed};      /* [stella] definidas em stella_imports.c */
     GameTables t;
     game_bind(&h, &t);
     game_fn_table_p = (const FnEntry (*)[])t.table;
