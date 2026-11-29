@@ -22,6 +22,11 @@ use std::sync::Arc;
 /// caller, 0x7100670c4c; 0 = 60 fps, 1 = 30, 2 = 15): 1 becomes 0 by default so cutscenes/menus run at 60 / frame_rate; 0x7100c1f600: the per-frame
 /// clock, whose fixed step is scaled to real time.
 /// The last five are the Options screen's fifth tab (docs/RE_NOTES.md section 8, "The fifth tab").
+/// [stella] Super Mario RPG: funções do jogo que passam primeiro por uma função do host (runtime/game_shim_eh.c).
+/// 0x7101a74980 = TMPro.TMP_Text.PopulateTextBackingArray(string, int, int): todo texto da interface passa por ela
+/// antes de virar malha; o host troca ali as letras dos botões (A B X Y) conforme o dispositivo em uso.
+/// Endereço: método 48429 dos metadados do IL2CPP, tabela methodPointers do módulo (REA, inspect_il2cpp_metadata).
+pub const STELLA_OVERRIDES: &[(i64, &str)] = &[(0x7101a74980, "stella_tmp_text")];
 pub const HOST_OVERRIDES: &[(i64, &str)] = &[
     (0x7100b382c0, "morton_split32"),
     (0x7100d02de0, "fps_mode_set"),
@@ -508,7 +513,7 @@ impl FullEnv {
             setjmp: setjmp.clone(),
             wanted: Vec::new(),
             wanted_set: HashSet::new(),
-            overrides: if b3 { HOST_OVERRIDES.iter().cloned().collect() } else { HashMap::new() },
+            overrides: if b3 { HOST_OVERRIDES.iter().cloned().collect() } else { STELLA_OVERRIDES.iter().cloned().collect() }, // [stella]
         }
     }
     fn want(&mut self, a: i64) {
@@ -762,7 +767,7 @@ pub fn lift_main(im: &Image, outdir: &Path, log: &mut dyn FnMut(String)) -> Resu
     for a in &all_funcs {
         f += &format!("void f_{}(Ctx *c);\n", hx(*a));
     }
-    let mut ov: Vec<&str> = HOST_OVERRIDES.iter().map(|o| o.1).collect();
+    let mut ov: Vec<&str> = HOST_OVERRIDES.iter().chain(STELLA_OVERRIDES.iter()).map(|o| o.1).collect(); // [stella]
     ov.sort_unstable();
     ov.dedup();
     for n in ov {

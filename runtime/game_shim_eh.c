@@ -1434,3 +1434,34 @@ void h_options_list(Ctx *c) {
     }
     f_7100a32390(c);
 }
+
+/* ---- [stella] Letras de botão por dispositivo, em qualquer texto da interface (Super Mario RPG).
+ * O lifter troca toda chamada direta a f_7101a74980 por esta função (tools/wtbuild/src/lifter/eh.rs, STELLA_OVERRIDES).
+ * f_7101a74980 = TMPro.TMP_Text.PopulateTextBackingArray(this, string texto, int inicio, int tamanho): copia os
+ * caracteres do texto para o vetor interno do TextMeshPro (this + 0x6a8), lendo-os por String.get_Chars.
+ *
+ * Um System.String do IL2CPP na memória:  +0x00 classe | +0x08 monitor | +0x10 tamanho (int32) | +0x14 caracteres UTF-16.
+ *
+ * Regra: se o texto inteiro é UMA letra de botão (A, B, X ou Y) e o runtime pediu outra figura para ela, entregamos à
+ * função original um texto falso de uma letra, montado na pilha (mesmo cabeçalho do verdadeiro; a função só lê).
+ * É assim que o menu de comandos da batalha, cujas letras estão fixas no prefab, passa a seguir o dispositivo.
+ * O runtime preenche game_stella_btn (stella_prompts.c): [0..3] = o que mostrar no lugar de A, B, X, Y; 0 = manter.
+ * Risco conhecido: um texto de uma letra só que NÃO seja botão também seria trocado (nenhum visto até agora). */
+__declspec(dllexport) volatile uint16_t game_stella_btn[4];
+B3_FN void f_7101a74980(Ctx *c);
+void h_stella_tmp_text(Ctx *c) {
+    struct { uint64_t klass, monitor; int32_t len; uint16_t ch[2]; } fake;
+    const uint8_t *s = (const uint8_t *)(uintptr_t)c->x[1];
+    if (s && *(const int32_t *)(s + 0x10) == 1 && (int32_t)c->x[2] == 0 && (int32_t)c->x[3] >= 1) {
+        uint16_t ch = *(const uint16_t *)(s + 0x14), rep = 0;
+        if (ch == 'A') rep = game_stella_btn[0]; else if (ch == 'B') rep = game_stella_btn[1];
+        else if (ch == 'X') rep = game_stella_btn[2]; else if (ch == 'Y') rep = game_stella_btn[3];
+        if (rep) {
+            fake.klass = *(const uint64_t *)s; fake.monitor = 0; fake.len = 1; fake.ch[0] = rep; fake.ch[1] = 0;
+            c->x[1] = (uint64_t)(uintptr_t)&fake;
+            f_7101a74980(c);
+            return;
+        }
+    }
+    f_7101a74980(c);
+}

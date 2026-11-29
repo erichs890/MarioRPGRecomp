@@ -204,3 +204,12 @@ Alterações em arquivos copiados (marcadas `[stella]`):
 - `runtime/nnaudio.c`: `HardwareOpusMultiStreamDecoder` cai para `stella_opus_*` (libavcodec) quando não há libopus.
 - `tools/wtbuild/src/link.rs`: os três `.c` novos na lista de fontes.
 - `tools/launcher/launcher.c` (próprio): botões "Pasta de mods" e "Controles (.ini)".
+
+### 2026-11-29 — letras de botão pelo TextMeshPro (batalha)
+
+- `tools/wtbuild/src/lifter/eh.rs`: `STELLA_OVERRIDES` (usada quando o alvo não é o Bayonetta 3): chamadas diretas a
+  `0x7101a74980` viram `h_stella_tmp_text(c)`; a declaração entra no cabeçalho gerado.
+- `runtime/game_shim_eh.c`: `h_stella_tmp_text` e a tabela exportada `game_stella_btn[4]`.
+- `tools/wtbuild/src/link.rs`: `game_stella_btn` na lista de exportados do `game.dll`.
+- `runtime/stella_prompts.c` (próprio): preenche `game_stella_btn`; saiu a troca dentro do `.tbl`.
+- `runtime/nnfs.c`: retirada a chamada a `stella_prompts_file` em `fs_OpenFile`.

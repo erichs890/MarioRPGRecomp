@@ -288,17 +288,23 @@ cada um pediu um tratamento (evidência: `WT_TEXDUMP` + capturas com `WT_PROMPTS
 
 | Onde aparece | De onde vem | Como trocamos | Estado |
 |---|---|---|---|
-| Pílulas dos menus ("B Back", mapa "A Go Here") | **texto**: `data_tbl/lang/menu_text_<idioma>.tbl`, registros BinaryFormatter com ids 3734, 3782, 3784, 3920, 3924, 3926, 3928, 3930, 3951 (iguais em eng, fra, esp_us, jpn) | ao abrir o arquivo (`nnfs.c` `fs_OpenFile`) servimos uma cópia com as letras trocadas (`build/prompts_cache/`) | ✅ conferido na tela |
+| Letras em disco colorido: pílulas dos menus ("B Back"), mapa ("A Go Here") e **menu de comandos da batalha** (X Item / Y Special / A Attack / B Other) | **texto** do TextMeshPro de uma letra só; nos menus vem de `menu_text_<idioma>.tbl`, na batalha está fixo no prefab | gancho em `TMP_Text.PopulateTextBackingArray(string, int, int)` (`main 0x1a74980`, método 48429 dos metadados; lê o texto por `String.get_Chars`, grava em `this+0x6a8`): o lifter troca as chamadas diretas por `h_stella_tmp_text` (`game_shim_eh.c`), que entrega um `System.String` falso de uma letra | ✅ conferido na tela nos três modos (batalha e menu) |
 | HUD do mapa ("(X) Items", "(Y) Special", "(+) Menu"), abas L / R | **texturas soltas** ASTC 6x6 (0x8b), forma branca com a letra vazada; 9 hashes conhecidos | troca de textura por hash: tapa a letra e vaza o desenho novo (`prompt_art.h`) | ✅ conferido na tela |
 | Ícones dentro das falas | faixa 648x54 RGBA (hash `228a798409ca68b7`), 12 células | pinta o buffer no `CopyBufferToTexture` | código pronto, **não conferido** numa fala |
-| Menu de comandos da batalha (X Item / Y Special / A Attack / B Other) | **não achado**: não está em `menu_text`, nem em `command_menu.tbl`, nem é textura própria. **Hipótese**: texto fixo no prefab (dentro de um `.bundle`) | — | ❌ continua com as letras do Switch |
 
-Famílias: teclado mostra a tecla de `[keyboard]` (C, V, ENT...); Xbox só inverte A↔B e X↔Y (e LB/RB/LT/RT);
-PlayStation mostra △ ○ × □ e L1/R1/L2/R2. Quem decide é `nnpad_button_prompts` (o último dispositivo usado, ou
-`button_prompts` em `config/controllers.ini`). Limites: as letras de texto valem a partir da leitura da tabela (trocar
-de controle no meio do jogo muda os ícones do HUD na hora, mas as pílulas só no próximo início); nomes de tecla com
-mais de uma letra não entram nas pílulas (o jogo quebra o texto em linhas); faltam os hashes de A, B, ZL e ZR soltos
-(não apareceram nas cenas testadas).
+Famílias: teclado mostra a tecla de `[keyboard]` (Z, X, C, V, ENT...); Xbox só inverte A↔B e X↔Y (e LB/RB/LT/RT);
+PlayStation mostra ○ × Δ □ e L1/R1/L2/R2. Quem decide é `nnpad_button_prompts` (o último dispositivo usado, ou
+`button_prompts` em `config/controllers.ini`). Limites e achados:
+- a fonte do jogo **não tem △** (U+25B3 sai como quadrado de glifo ausente): nos textos usamos o delta Δ (U+0394);
+  também faltam 〇 ◯ ✕ ╳; ○ existe mas é pequeno. Nos ícones do HUD (textura) o triângulo é desenhado de verdade;
+- o texto só é remontado quando muda: ao trocar de dispositivo, uma letra já na tela fica até a tela reabrir (os
+  ícones do HUD mudam na hora);
+- teclas com nome de mais de uma letra (Enter, Espaço) não entram nos textos: fica a letra do Switch;
+- **risco assumido**: qualquer texto que seja só "A", "B", "X" ou "Y" é trocado, mesmo que não seja botão (nenhum
+  caso visto); `+`, `−`, L e R em texto não são tratados;
+- faltam os hashes dos ícones soltos de A, B, ZL e ZR (não apareceram nas cenas testadas);
+- a primeira versão trocava as letras dentro do `.tbl` ao abrir o arquivo; saiu porque não alcançava a batalha e
+  as duas trocas juntas se anulariam.
 
 **Teclado padrão do jogo.** O `controllers.ini` herdado trazia o esquema de jogo de ação do Bayonetta 3 (mouse, WASD).
 Novo padrão em `nnpad_sdl.c`: Z X C V = A B X Y, Q E = L R, A S = ZL ZR, Enter = +, Backspace = −, setas = analógico,
@@ -352,8 +358,8 @@ Nada foi compilado ainda (marco 2 continua aberto).
 
 ## Próximos 3 passos
 
-1. Ícones no **menu de comandos da batalha**: achar de onde vêm as letras X / Y / A / B (prefab? `TMP_Text`?) e os
-   hashes dos ícones soltos de A, B, ZL, ZR; conferir a faixa das falas numa fala com ícone.
+1. Ícones: hashes dos ícones soltos de A, B, ZL, ZR; conferir a faixa das falas numa fala com ícone; `+`/`−`/L/R
+   em texto; remontar os textos na hora quando o dispositivo muda.
 2. Vulkan sem `WT_VK_MISSING=warn` (`SetViewportSwizzles`, escrita de texels que falta, `CopyTextureToTexture` na
    mesma textura, `sampler2DMS`); troca de texturas também no OpenGL; testar um mod de modelo (`.bundle`).
 3. Capítulos 4 (lifter), 5 (HLE), 6 (GPU e vídeo) e um 7 (recursos de PC: ícones, música, mods) — o material está

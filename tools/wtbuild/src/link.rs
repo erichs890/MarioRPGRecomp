@@ -184,6 +184,7 @@ const GAME_EXPORTS: (&[&str], &[&str]) = (
         "game_rebind",
         "game_rebind_on",
         "game_rebind_live",
+        "game_stella_btn", // [stella]
         "game_presence",
         "game_hud_centre",
         "game_opt_five",

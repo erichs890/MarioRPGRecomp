@@ -124,5 +124,5 @@ O patch tem de ser para a build travada (1.0.1, build ID `97f9664c...`).
 ## Ícones de botão (não precisam de mod)
 
 O runtime troca sozinho os ícones conforme o que você usa — teclado mostra a tecla, Xbox inverte A↔B e X↔Y,
-PlayStation mostra △ ○ × □. Para fixar um: em `config/controllers.ini`,
+PlayStation mostra △ ○ × □ (nos textos, Δ no lugar de △: a fonte do jogo não tem o triângulo). Para fixar um: em `config/controllers.ini`,
 `button_prompts = auto | switch | playstation | xbox | keyboard`. Detalhes em `runtime/stella_prompts.c`.

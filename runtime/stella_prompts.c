@@ -141,34 +141,19 @@ void stella_prompts_copy(uint64_t tex, int w, int h, int fmt, uint64_t data, con
 }
 
 /* ---------------------------------------------------------------------------------------------------------------
- * Parte 2: as LETRAS dos botões nos menus e no HUD ("X Items", "B Back", "A Go Here"...).
+ * Parte 2: as LETRAS dos botões que são TEXTO ("B Back" nos menus, "A Go Here" no mapa, e o menu de comandos da
+ * batalha: X Item / Y Special / A Attack / B Other).
  *
- * Essas letras não são imagem: são TEXTO. O jogo desenha um disco e, por cima, uma string que vem da tabela
- * rom:/Data/StreamingAssets/data_tbl/lang/menu_text_<idioma>.tbl. A tabela é um objeto .NET gravado com o
- * BinaryFormatter; cada texto é um registro "BinaryObjectString":
+ * O jogo desenha um disco colorido e, por cima, um texto do TextMeshPro de uma letra só. Esse texto vem de dois
+ * lugares: da tabela data_tbl/lang/menu_text_<idioma>.tbl (menus) ou fixo no prefab (batalha). Em vez de tratar cada
+ * origem, trocamos no funil comum: TMP_Text.PopulateTextBackingArray, por onde todo texto passa antes de virar malha
+ * (gancho h_stella_tmp_text em game_shim_eh.c). Aqui só dizemos QUAL caractere entra no lugar de cada letra.
  *
- *     06  <id do objeto, 4 bytes>  <tamanho, 1 byte para textos curtos>  <texto em UTF-8>
- *
- * O id do objeto é o mesmo em todos os idiomas (conferido em eng, fra, esp_us e jpn), então achamos as entradas
- * pelo id e, por segurança, só trocamos se o texto atual for exatamente a letra esperada. Como cada string leva o
- * próprio tamanho e o formato não guarda deslocamentos, trocar "A" (1 byte) por "○" (3 bytes) continua válido.
- *
- * Como servimos a tabela trocada sem tocar no dump: quando o jogo abre o arquivo (nnfs.c, fs_OpenFile), geramos
- * uma cópia trocada em <pasta do exe>\prompts_cache\ e abrimos a cópia. Limite conhecido: o jogo lê a tabela uma
- * vez, então a família é a do momento da leitura (trocar de controle no meio do jogo não muda as letras). */
+ * Histórico (fica como lição): a primeira versão trocava as letras dentro do arquivo .tbl quando o jogo o abria.
+ * Funcionava nos menus, mas não alcançava a batalha, e as duas trocas juntas se anulariam; por isso saiu.
+ * Limite: o texto só é remontado quando muda; ao trocar de dispositivo, uma letra já na tela fica até a tela reabrir. */
 enum { B_A, B_B, B_X, B_Y, B_PLUS, B_N };
-static const struct { uint32_t id; int btn; } k_btn_text[] = {
-    {3734, B_B},    /* "Back" */
-    {3782, B_Y},    /* mapa: "Shops" */
-    {3784, B_A},    /* mapa: "Go Here" */
-    {3920, B_A},    /* campo: "Enter / Talk / Look" */
-    {3924, B_B},    /* campo: "Jump" */
-    {3926, B_X},    /* campo: "Items" */
-    {3928, B_Y},    /* campo: "Special" */
-    {3930, B_PLUS}, /* campo: "Menu" */
-    {3951, B_X},    /* depósito: "Take Max" */
-};
-/* O que o jogo escreve em cada botão (para conferir antes de trocar). O "+" da tabela é o de largura inteira (U+FF0B). */
+/* O que o jogo escreve em cada botão. */
 static const char *const k_switch_text[B_N] = {"A", "B", "X", "Y", "\xef\xbc\x8b"};
 
 /* O texto de um botão na família pedida; devolve 0 se é para deixar como está. */
@@ -189,59 +174,25 @@ static int button_text(int fam, int btn, char *out) {
     return out[0] != 0;
 }
 
-/* nnfs.c, fs_OpenFile: o jogo vai abrir o arquivo `rel` do romfs, que no PC é `path`. Se for a tabela de textos de
- * menu e a família não for a do Switch, troca `path` pela cópia com as letras trocadas. */
-void stella_prompts_file(const char *rel, char *path) {
-    const char *name = strrchr(rel, '/'), *b = strrchr(rel, '\\');
-    if (b > name) name = b;
-    name = name ? name + 1 : rel;
-    if (_strnicmp(name, "menu_text_", 10) || !strstr(rel, "lang")) return;
-    int fam = family();
-    if (fam == 1) return;
-
-    FILE *f = fopen(path, "rb");
-    if (!f) return;
-    fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
-    uint8_t *src = malloc((size_t)n), *dst = malloc((size_t)n + 64 * sizeof k_btn_text / sizeof k_btn_text[0]);
-    if (!src || !dst || fread(src, 1, (size_t)n, f) != (size_t)n) { fclose(f); free(src); free(dst); return; }
-    fclose(f);
-
-    long i = 0, o = 0; int changed = 0;
-    while (i < n) {
-        int hit = 0;
-        if (src[i] == 0x06 && i + 6 < n) {
-            uint32_t id = (uint32_t)src[i + 1] | (uint32_t)src[i + 2] << 8 | (uint32_t)src[i + 3] << 16 | (uint32_t)src[i + 4] << 24;
-            for (size_t k = 0; k < sizeof k_btn_text / sizeof k_btn_text[0] && !hit; k++) {
-                if (k_btn_text[k].id != id) continue;
-                const char *cur = k_switch_text[k_btn_text[k].btn];
-                size_t lc = strlen(cur);
-                char rep[16];
-                if (src[i + 5] != lc || i + 6 + (long)lc > n || memcmp(src + i + 6, cur, lc)) continue;   /* não é a letra esperada */
-                if (!button_text(fam, k_btn_text[k].btn, rep)) continue;
-                memcpy(dst + o, src + i, 5); o += 5;
-                dst[o++] = (uint8_t)strlen(rep);
-                memcpy(dst + o, rep, strlen(rep)); o += (long)strlen(rep);
-                i += 6 + (long)lc;
-                hit = 1; changed++;
-            }
-        }
-        if (!hit) dst[o++] = src[i++];
+/* Preenche game_stella_btn (game_shim_eh.c): o caractere que entra no lugar de A, B, X e Y nos textos de uma letra só.
+ * O gancho em TMP_Text.PopulateTextBackingArray (h_stella_tmp_text) lê essa tabela a cada texto montado. */
+__declspec(dllimport) extern volatile uint16_t game_stella_btn[4];
+static void text_table(int fam) {
+    /* Só caracteres que a fonte do jogo tem (testado na tela com WT_PROMPTS_GLYPHS): ○ U+25CB, × U+00D7, □ U+25A1.
+     * O triângulo △ (U+25B3) NÃO existe na fonte (sai o quadrado de "glifo ausente"); o delta grego Δ (U+0394) existe
+     * e tem o mesmo desenho de contorno. Também faltam: 〇 U+3007, ◯ U+25EF, ✕ U+2715, ╳ U+2573. */
+    static const uint16_t ps[4] = {0x25CB /* ○ */, 0x00D7 /* × */, 0x0394 /* Δ, no lugar de △ */, 0x25A1 /* □ */};
+    for (int b = 0; b < 4; b++) {
+        char t[16];
+        uint16_t v = 0;
+        if (fam == 2) v = ps[b];
+        else if (button_text(fam, b, t) && t[0] && !t[1]) v = (uint8_t)t[0];      /* Xbox e teclado: uma letra ASCII */
+        game_stella_btn[b] = v;
     }
-    if (changed) {
-        char dir[MAX_PATH], out[MAX_PATH];
-        GetModuleFileNameA(NULL, dir, MAX_PATH);
-        char *s = strrchr(dir, '\\'); if (s) *s = 0;
-        strncat(dir, "\\prompts_cache", sizeof dir - strlen(dir) - 1);
-        CreateDirectoryA(dir, NULL);
-        snprintf(out, sizeof out, "%s\\%d_%s", dir, fam, name);
-        FILE *g = fopen(out, "wb");
-        if (g) {
-            int ok = fwrite(dst, 1, (size_t)o, g) == (size_t)o;
-            fclose(g);
-            if (ok) { strcpy(path, out); printf("letras de botao: %s, %d entradas trocadas em %s\n", family_name(fam), changed, name); }
-        }
-    } else printf("letras de botao: nenhuma entrada conhecida em %s (tabela de mod?): deixada como esta\n", name);
-    free(src); free(dst);
+    /* Auxílio de teste: WT_PROMPTS_GLYPHS=25cb,d7,25b3,25a1 força os quatro caracteres (hex), para ver quais a fonte tem. */
+    const char *e = getenv("WT_PROMPTS_GLYPHS");
+    unsigned g[4];
+    if (e && sscanf(e, "%x,%x,%x,%x", &g[0], &g[1], &g[2], &g[3]) == 4) for (int b = 0; b < 4; b++) game_stella_btn[b] = (uint16_t)g[b];
 }
 
 /* ---------------------------------------------------------------------------------------------------------------
@@ -365,6 +316,7 @@ uint8_t *stella_prompts_tex_make(uint64_t hash, int w, int h, const uint8_t *ori
 void stella_prompts_tick(void) {
     static uint8_t img[ATLAS_BYTES];
     {   int f = family();                              /* ícones soltos: se a família mudou, o renderizador relê as texturas */
+        static int tf; if (f != tf) { tf = f; text_table(f); }
         if (g_tex_fam && f != g_tex_fam) { g_tex_fam = f; nvn_stella_prompts_dirty(); printf("icones de botao (HUD): %s\n", family_name(f)); } }
     if (!g_have) return;
     int fam = family();
