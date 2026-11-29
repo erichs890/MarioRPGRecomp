@@ -74,7 +74,7 @@ impl Target {
     pub fn game_exe(self) -> &'static str {
         match self {
             Target::Linux | Target::MacOS => "witch-time-game",
-            Target::Windows => "witch-time-game.exe",
+            Target::Windows => crate::link::WIN_EXE,
             Target::Android => "libwitchtime.so",
         }
     }

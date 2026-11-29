@@ -5,6 +5,7 @@ Uso (depois de `source tools/env.sh`, que põe o llvm-objdump no PATH):
     python tools/disasm.py 0x62ceb0 0x62cf30            # intervalo [início, fim), endereços relativos ao módulo
     python tools/disasm.py --callers nn2os13SuspendThread   # quem chama um import (parte do nome)
     python tools/disasm.py --plt                          # lista stub da PLT -> nome
+    python tools/disasm.py --elf subsdk0 0x124070 0x124100  # outro módulo do jogo (sdk, subsdk0); o padrão é main
 
 Por que existe: o llvm-objdump recusa os ELFs gerados a partir do NSO ("invalid section index"), então extraímos o
 .text cru e o embrulhamos num objeto novo. E as chamadas a funções do SDK passam por "stubs" da PLT
@@ -93,6 +94,11 @@ def objdump(d, text_size, start, stop):
 
 
 def main():
+    global ELF
+    if "--elf" in sys.argv:                      # --elf <módulo>: sdk, subsdk0... (arquivo targets/exefs/<módulo>.elf)
+        k = sys.argv.index("--elf")
+        ELF = os.path.join(ROOT, "targets", "exefs", sys.argv[k + 1] + ".elf")
+        del sys.argv[k:k + 2]
     d, text_size, tags = load()
     plt = plt_map(d, text_size, tags)
     if sys.argv[1:2] == ["--plt"]:

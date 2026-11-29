@@ -177,6 +177,26 @@ static int md_get_ptr(MD *m, const char *k, uint64_t *out) { MDEntry *e = md_fin
 static void mdata_ctor(Ctx *c) { MD *m = calloc(1, sizeof *m); wr64(A0, (uint64_t)(uintptr_t)m); }
 static void mdata_dtor(Ctx *c) { MD *m = md_of(A0); if (m) { md_clear(m); free(m); wr64(A0, 0); } }
 static void mdata_Clear(Ctx *c) { md_clear(md_of(A0)); }
+/* [stella] copia de MediaData (construtor de copia e operator=): copia profunda das entradas */
+static void md_copy(MD *dst, const MD *src) {
+    md_clear(dst);
+    if (!src) return;
+    *dst = *src;
+    for (int i = 0; i < dst->n; i++) if (dst->e[i].str) dst->e[i].str = _strdup(dst->e[i].str);
+}
+static void mdata_copy_ctor(Ctx *c) { MD *m = calloc(1, sizeof *m); md_copy(m, md_of(A1)); wr64(A0, (uint64_t)(uintptr_t)m); }
+static void mdata_assign(Ctx *c) { uint64_t self = A0; MD *m = md_of(self); if (m && m != md_of(A1)) md_copy(m, md_of(A1)); RET(self); }
+static void mdata_FindRect(Ctx *c) { RET(0); }       /* nenhuma das nossas configuracoes guarda retangulos */
+/* bool movie::CreateVp9DecoderConfigurationData(int width, int height, int, MediaData *out) [subsdk0 0x124070] */
+static void movie_CreateVp9Config(Ctx *c) {
+    MD *m = md_of(A3);
+    if (!A3 || !m) { RET(A3 ? 1 : 0); return; }
+    md_set_str(m, "mime", "video/x-vnd.on2.vp9");
+    md_set_i32(m, "width", (int32_t)A0);
+    md_set_i32(m, "height", (int32_t)A1);
+    md_set_i32(m, "max-input-size", (int32_t)A0 * (int32_t)A1);
+    RET(1);
+}
 static void mdata_FindInt32(Ctx *c) { int32_t v = 0; int ok = md_get_i32(md_of(A0), (const char *)(uintptr_t)A1, &v); if (ok && A2) wr32(A2, (uint32_t)v); RET(ok); }
 static void mdata_FindInt64(Ctx *c) { int64_t v = 0; int ok = md_get_i64(md_of(A0), (const char *)(uintptr_t)A1, &v); if (ok && A2) wr64(A2, (uint64_t)v); RET(ok); }
 static void mdata_FindString(Ctx *c) { const char *s = NULL; int ok = md_get_str(md_of(A0), (const char *)(uintptr_t)A1, &s); if (ok && A2) wr64(A2, (uint64_t)(uintptr_t)s); RET(ok); }
@@ -205,6 +225,11 @@ static void buf_release(Ctx *c, uint64_t b) {
     wr8(b + B_OWNS, 0);
 }
 static void buf_dtor(Ctx *c) { buf_release(c, A0); }
+/* [stella] o resto da interface de movie::Buffer que o CRI usa (campos em [subsdk 0x23a70..0x23d30], acima) */
+static void buf_SetDataAndCapacity(Ctx *c) { uint64_t b = A0, data = A1, cap = A2; buf_release(c, b); wr64(b + B_BASE, data); wr64(b + B_CAP, cap); }
+static void buf_Base(Ctx *c) { RET(rd64(A0 + B_BASE)); }
+static void buf_Capacity(Ctx *c) { RET(rd64(A0 + B_CAP)); }
+static void buf_Data(Ctx *c) { uint64_t base = rd64(A0 + B_BASE); RET(base ? base + rd32(A0 + B_OFFSET) : 0); }
 static void buf_SetRange(Ctx *c) { wr32(A0 + B_OFFSET, (uint32_t)A1); wr32(A0 + B_SIZE, (uint32_t)A2); }
 static void buf_Size(Ctx *c) { RET(rd32(A0 + B_SIZE)); }
 static void buf_Offset(Ctx *c) { RET(rd32(A0 + B_OFFSET)); }
@@ -271,6 +296,11 @@ typedef struct {
     unsigned long long in_count, out_count, copied, dropped, flushes;
     int warned_small, warned_token;
     uint32_t last_error;                              /* DecoderImpl +0xd8 [subsdk 0x1fc80] */
+    /* [stella] modo "quadro cru" (ver mais abaixo): o jogo entrega os quadros comprimidos, sem Extractor */
+    int raw, raw_errors, tex_logged;
+    unsigned long long raw_frames;
+    size_t slot;                                      /* bytes de cada buffer de entrada (0 = SLOT_BYTES, o das fichas) */
+    AVCodecContext *vcc; AVFrame *vfr; AVPacket *vpkt; struct SwsContext *vsws;
 } Dec;
 
 typedef struct { uint64_t magic; Sample *s; int64_t ts; uint64_t gen; } Token;   /* gen = Ext::gen when it was read */
@@ -740,6 +770,89 @@ static void ext_GetBufferedRange(Ctx *c) {            /* (int64 *startUs, int64 
     RET(ST_OK);
 }
 
+
+/* ================================================================== [stella] modo "quadro cru" e saída em textura
+ * No Super Mario RPG quem lê os vídeos (.usm) é o CRI Sofdec, dentro do jogo: ele mesmo separa os quadros VP9 e usa
+ * o movie::Decoder só como decodificador. Isso muda duas coisas em relação ao que este arquivo fazia (onde o
+ * Extractor daqui lia o arquivo inteiro e entregava ao jogo apenas uma "ficha"):
+ *
+ *   ENTRADA: o jogo escreve o quadro VP9 COMPRIMIDO no buffer de entrada e chama SendInputBufferForDecode.
+ *            raw_decode() entrega esses bytes à libavcodec e devolve o quadro decodificado.
+ *   SAÍDA:   o jogo cria o decodificador com formato 3 e modo 2. Em IsOutputFormatSupported [subsdk0 0x11b9b8] o
+ *            modo 2 só aceita o formato 3, e o CRI entrega como "buffer de saída" um ponteiro de 8 bytes
+ *            (SetDataAndCapacity(p, 8), main 0x151fa40): é uma textura da NVN, e o decodificador desenha nela.
+ *            raw_to_texture() converte o quadro para RGBA e o escreve na textura pelo renderizador.
+ *
+ * A configuração vem de movie::CreateVp9DecoderConfigurationData(largura, altura, ?, MediaData*) [subsdk0 0x124070],
+ * que só preenche "mime" = "video/x-vnd.on2.vp9", "width", "height" e "max-input-size" = largura * altura.
+ *
+ * HIPÓTESES ainda não confirmadas: que a textura de destino é RGBA de 8 bits (o log mostra o formato na primeira
+ * entrega); que cada pacote enviado produz no máximo um quadro. */
+int nvn_host_texture_info(uint64_t tex, int *w, int *h, int *fmt);          /* nvn_gl.c */
+void nvn_host_write_texels(uint64_t tex, int w, int h, const void *data);   /* nvn_gl.c */
+#define DSLOT(d) ((d)->slot ? (d)->slot : (size_t)SLOT_BYTES)
+
+static int raw_open(Dec *d, const char *mime) {
+    enum AVCodecID id = d->type == 3 ? AV_CODEC_ID_VP9 : d->type == 2 ? AV_CODEC_ID_VP8 : d->type == 1 ? AV_CODEC_ID_H264 : AV_CODEC_ID_NONE;
+    const AVCodec *codec = id != AV_CODEC_ID_NONE ? avcodec_find_decoder(id) : NULL;
+    if (!codec) { printf("movie: modo cru: sem decodificador na libavcodec para o tipo %d (%s)\n", d->type, mime); return 0; }
+    d->vcc = avcodec_alloc_context3(codec);
+    if (!d->vcc) return 0;
+    d->vcc->thread_count = 4;
+    d->vcc->thread_type = FF_THREAD_SLICE;           /* threads por fatia: nao atrasam a saida (as por quadro atrasariam) */
+    if (avcodec_open2(d->vcc, codec, NULL) < 0) { avcodec_free_context(&d->vcc); return 0; }
+    d->vfr = av_frame_alloc();
+    d->vpkt = av_packet_alloc();
+    /* buffers de entrada de verdade: o jogo escreve neles o quadro comprimido */
+    size_t slot = (size_t)(d->w > 0 && d->h > 0 ? d->w * d->h : 0);
+    if (slot < (1u << 20)) slot = 1u << 20;
+    free(d->mem);
+    d->mem = calloc((size_t)d->nin, slot + AV_INPUT_BUFFER_PADDING_SIZE);
+    d->slot = slot + AV_INPUT_BUFFER_PADDING_SIZE;
+    d->raw = 1;
+    return d->mem != NULL;
+}
+/* Um quadro comprimido -> um quadro decodificado (ou NULL se o codec nao produziu imagem para este pacote). */
+static Sample *raw_decode(Dec *d, const unsigned char *data, int size) {
+    if (!d->vcc || size <= 0) return NULL;
+    if (av_new_packet(d->vpkt, size) < 0) return NULL;      /* copia: a libavcodec exige bytes de folga depois dos dados */
+    memcpy(d->vpkt->data, data, (size_t)size);
+    int r = avcodec_send_packet(d->vcc, d->vpkt);
+    av_packet_unref(d->vpkt);
+    if (r < 0) { if (d->raw_errors++ < 5) printf("movie: modo cru: a libavcodec recusou um pacote de %d bytes (erro %d)\n", size, r); return NULL; }
+    if (avcodec_receive_frame(d->vcc, d->vfr) < 0) return NULL;
+    AVFrame *f = d->vfr;
+    int w = f->width, h = f->height, tex = d->fmt == 3;
+    Sample *s = calloc(1, sizeof *s);
+    d->w = w; d->h = h;
+    d->vsws = sws_getCachedContext(d->vsws, w, h, (enum AVPixelFormat)f->format, w, h, tex ? AV_PIX_FMT_RGBA : AV_PIX_FMT_NV12, SWS_BILINEAR, NULL, NULL, NULL);
+    s->len = tex ? (size_t)w * h * 4 : (size_t)w * h + (size_t)w * ((h + 1) / 2);
+    s->data = malloc(s->len);
+    uint8_t *dst[4] = {s->data, tex ? NULL : s->data + (size_t)w * h, NULL, NULL};
+    int ds[4] = {tex ? w * 4 : w, tex ? 0 : w, 0, 0};
+    if (!d->vsws || sws_scale(d->vsws, (const uint8_t *const *)f->data, f->linesize, 0, h, dst, ds) <= 0) memset(s->data, 0, s->len);
+    av_frame_unref(f);
+    if (d->raw_frames++ == 0) printf("movie: modo cru: primeiro quadro decodificado (%dx%d, pacote de %d bytes)\n", w, h, size);
+    return s;
+}
+/* Saída em textura (formato 3): `p` é o que o jogo pôs no buffer de saída. Devolve 1 se escreveu. */
+static int raw_to_texture(Dec *d, OutBuf *s, uint64_t p) {
+    int tw = 0, th = 0, tf = 0;
+    uint64_t tex = p;
+    if (!nvn_host_texture_info(tex, &tw, &th, &tf)) {      /* talvez seja um ponteiro PARA o ponteiro da textura */
+        MEMORY_BASIC_INFORMATION mi;
+        if (p > 0x10000 && VirtualQuery((void *)(uintptr_t)p, &mi, sizeof mi) && mi.State == MEM_COMMIT && !(mi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) tex = rd64(p);
+        if (tex == p || !nvn_host_texture_info(tex, &tw, &th, &tf)) {
+            if (!d->warned_small) { d->warned_small = 1; printf("movie: saida em textura: %llx nao e uma textura conhecida (nem o que ela aponta, %llx)\n", (unsigned long long)p, (unsigned long long)tex); }
+            return 0;
+        }
+    }
+    if (d->tex_logged++ == 0) printf("movie: saida em textura: textura %llx de %dx%d formato NVN 0x%x recebe quadros de %dx%d (RGBA)\n", (unsigned long long)tex, tw, th, tf, d->w, d->h);
+    if (!s->s || !s->s->data || tw < d->w || th < d->h) return 0;
+    nvn_host_write_texels(tex, d->w, d->h, s->s->data);
+    return 1;
+}
+
 /* ---------------------------------------------------------------- Decoder virtual functions */
 static void dec_lock(Dec *d) { EnterCriticalSection(&d->cs); }
 static void dec_unlock(Dec *d) { LeaveCriticalSection(&d->cs); }
@@ -760,6 +873,7 @@ static void dec_release_all(Dec *d) {
     for (int i = 0; i < d->nin; i++) {
         if (d->in_state[i] == IN_DECODING && d->in_data[i].s) hs_free(d->in_data[i].s);
         Token t;                                      /* a sample read into the buffer but not sent yet */
+        if (d->raw) continue;                          /* [stella] modo cru: o buffer guarda dados do jogo, nao uma ficha */
         memcpy(&t, d->mem + (size_t)i * SLOT_BYTES, sizeof t);
         if (t.magic == TOKEN_MAGIC && t.s) hs_free(t.s);
         memset(d->mem + (size_t)i * SLOT_BYTES, 0, SLOT_BYTES);
@@ -829,7 +943,11 @@ static void dec_Configure(Ctx *c) {                   /* (MediaData *format) */
     d->track = track;
     printf("movie: Decoder(%s type %d, output format %d) configured for track %d (%s%s, %dx%d, %d Hz, %d ch)\n",
            d->is_video ? "video" : "audio", d->type, d->fmt, track, mime, ext ? "" : ", NO extractor link, ", d->w, d->h, d->rate, d->ch);
-    if (!ext) { RET(ST_UNSUPPORTED); return; }
+    if (!ext) {                                       /* [stella] sem Extractor: o jogo vai mandar os quadros comprimidos */
+        if (d->is_video && !d->raw && raw_open(d, mime)) printf("movie: modo cru: libavcodec aberta para %s %dx%d, saida %s\n", mime, d->w, d->h, d->fmt == 3 ? "em textura (RGBA)" : "NV12");
+        RET(d->raw ? ST_OK : ST_UNSUPPORTED);
+        return;
+    }
     RET(ST_OK);                                       /* input buffers are offered by Start, not here */
 }
 
@@ -958,8 +1076,8 @@ static void dec_GetInputBuffer(Ctx *c) {              /* (int index, Buffer *out
     int owned = d->in_state[i] == IN_CLIENT;
     dec_unlock(d);
     if (!owned) { RET(ST_FAILED); return; }
-    wr64(b + B_BASE, (uint64_t)(uintptr_t)(d->mem + (size_t)i * SLOT_BYTES));
-    wr64(b + B_CAP, SLOT_BYTES);
+    wr64(b + B_BASE, (uint64_t)(uintptr_t)(d->mem + (size_t)i * DSLOT(d)));
+    wr64(b + B_CAP, d->raw ? DSLOT(d) - AV_INPUT_BUFFER_PADDING_SIZE : DSLOT(d));
     wr32(b + B_OFFSET, 0); wr32(b + B_SIZE, 0);
     RET(ST_OK);
 }
@@ -975,8 +1093,16 @@ static void dec_SendInputBufferForDecode(Ctx *c) {    /* (int index, int offset,
     Sample *sample = NULL;
     int stale = 0;
     Token t;
+    if (d->raw) {                                     /* [stella] o buffer traz o quadro comprimido: decodifica agora */
+        int off = (int)A2;
+        memset(&t, 0, sizeof t);
+        d->warned_token = 1;                          /* o aviso de "sem ficha" nao se aplica */
+        if (d->in_state[i] == IN_CLIENT && size > 0 && off >= 0 && (size_t)off + (size_t)size <= DSLOT(d) - AV_INPUT_BUFFER_PADDING_SIZE)
+            sample = raw_decode(d, d->mem + (size_t)i * DSLOT(d) + off, size);
+    } else {
     memcpy(&t, d->mem + (size_t)i * SLOT_BYTES, sizeof t);
     memset(d->mem + (size_t)i * SLOT_BYTES, 0, sizeof t);
+    }
     if (t.magic == TOKEN_MAGIC && t.s) {
         sample = t.s;
         if (ts <= 0) ts = t.ts;
@@ -1066,7 +1192,9 @@ static void dec_GetOutputBuffer(Ctx *c) {             /* (int index, Buffer *out
     if (s->state != OUT_CLIENT) r = ST_INVALID;       /* not acquired, or voided by Flush */
     else {
         uint64_t base = rd64(b + B_BASE), cap = rd64(b + B_CAP);
-        size_t n = base ? copy_sample(d, s, (unsigned char *)(uintptr_t)base, (size_t)cap) : 0;
+        size_t n;
+        if (d->raw && d->fmt == 3) n = base && raw_to_texture(d, s, base) ? 8 : 0;      /* [stella] o "buffer" e uma textura */
+        else n = base ? copy_sample(d, s, (unsigned char *)(uintptr_t)base, (size_t)cap) : 0;
         wr32(b + B_OFFSET, 0);
         wr32(b + B_SIZE, (uint32_t)n);
         wr64(b + B_I64, (uint64_t)s->ts);
@@ -1093,6 +1221,7 @@ static void dec_GetOutputBufferSize(Ctx *c) {         /* (int *size, int *count)
     Dec *d = dec_of(A0);
     if (!d || !A1) { RET(ST_INVALID); return; }
     int size = d->is_video ? d->w * d->h + 2 * ((d->w + 1) / 2) * ((d->h + 1) / 2) : 0x8000;
+    if (d->is_video && d->fmt == 3) size = 0x2000;   /* [stella] saida em textura: o valor fixo do sdk [subsdk0 0x11d2a4] */
     wr32(A1, (uint32_t)size);
     if (A2) wr32(A2, 1);
     RET(ST_OK);
@@ -1179,7 +1308,7 @@ static void decoder_ctor(Ctx *c) {                    /* Decoder(DecoderType, De
     printf("movie: Decoder created (type %d = %s, output format %d, mode %d, %d)\n", d->type,
            d->type == 1 ? "H.264" : d->type == 2 ? "VP8" : d->type == 3 ? "VP9" : d->type == 4 ? "AAC" : d->type == 5 ? "Vorbis" : "?",
            d->fmt, d->mode, (int)A4);
-    if (d->is_video && d->fmt != 4) printf("movie: WARNING output format %d requested, only 4 (NV12) is produced\n", d->fmt);
+    if (d->is_video && d->fmt != 4 && d->fmt != 3) printf("movie: WARNING output format %d requested, only 4 (NV12) is produced\n", d->fmt);
 }
 
 /* ---------------------------------------------------------------- free functions */
@@ -1206,6 +1335,11 @@ static const ImportDef movie_mf_imports[] = {
     {"_ZN5movie6BufferC1Ev", buf_ctor},
     {"_ZN5movie6BufferC1EPvm", buf_ctor_data},
     {"_ZN5movie6BufferD1Ev", buf_dtor},
+    {"_ZN5movie6Buffer18SetDataAndCapacityEPvm", buf_SetDataAndCapacity}, {"_ZNK5movie6Buffer4BaseEv", buf_Base},      /* [stella] */
+    {"_ZNK5movie6Buffer8CapacityEv", buf_Capacity}, {"_ZNK5movie6Buffer4DataEv", buf_Data},
+    {"_ZN5movie9MediaDataC1ERKS0_", mdata_copy_ctor}, {"_ZN5movie9MediaDataaSERKS0_", mdata_assign},
+    {"_ZNK5movie9MediaData8FindRectEPKcPiS3_S3_S3_", mdata_FindRect},
+    {"_ZN5movie33CreateVp9DecoderConfigurationDataEiiiPNS_9MediaDataE", movie_CreateVp9Config},
     {"_ZN5movie6Buffer8SetRangeEii", buf_SetRange},
       {"_ZNK5movie6Buffer4SizeEv", buf_Size},
     {"_ZNK5movie6Buffer6OffsetEv", buf_Offset},

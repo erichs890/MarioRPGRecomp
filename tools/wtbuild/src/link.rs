@@ -233,12 +233,14 @@ const GAME_EXPORTS: (&[&str], &[&str]) = (
 );
 /// the UCRT's import library (mingw-w64's), which game.dll links against on the player's PC
 const UCRT_IMPLIB: &str = "libucrtbase.a";
+/// [stella] the program's name on Windows (upstream: witch-time-game.exe). runtime/display.c and nnaudio.c know both names.
+pub const WIN_EXE: &str = "mario-rpg-recomp.exe";
 /// what `wtbuild runtime` makes (with the libraries it was linked against copied beside it beforehand); the .o and .a
 /// files are inputs of the player's link, not copied into build/
 fn runtime_files(t: Target) -> &'static [&'static str] {
     match t {
         Target::Linux => &["libwitchtime.so", "witch-time-game", "libwt_glslang.so", "game_shim_eh.o"],
-        Target::Windows => &["witch-time-game.exe", "wt_glslang.dll", "game_shim_eh.o", UCRT_IMPLIB],
+        Target::Windows => &[WIN_EXE, "wt_glslang.dll", "game_shim_eh.o", UCRT_IMPLIB],
         Target::MacOS => &["libwitchtime.dylib", "witch-time-game", "libwt_glslang.dylib", "game_shim_eh.o"],
         Target::Android => &["libwitchtime.so", "libwt_glslang.so", "game_shim_eh.o", ANDROID_BUILTINS, "libc.so", "libm.so", "libdl.so"],
     }
@@ -671,7 +673,7 @@ fn build_runtime_windows(repo: &Path, cl: &Clang, jobs: &[(PathBuf, PathBuf)], o
         log(tail(&o, 3000).to_string());
         return Err(format!("{} could not compile the program's resources", rc.display()));
     }
-    let exe = out.join("witch-time-game.exe");
+    let exe = out.join(WIN_EXE);
     make_way(&exe).map_err(|e| format!("{}: {}", s(&exe), e))?; // lld cannot replace a running one
     let mut a = strs(&["-fuse-ld=lld", "-g"]);
     a.extend(jobs.iter().map(|j| s(&j.1)));
@@ -928,7 +930,7 @@ pub fn run_step(repo: &Path, clang: &str, t: Target, env: &(dyn Fn(&mut Command)
     let build = t.out_dir(repo);
     let mb = |f: &str| fs::metadata(build.join(f)).map(|m| m.len()).unwrap_or(0) as f64 / (1 << 20) as f64;
     let host = match t {
-        Target::Windows => "witch-time-game.exe",
+        Target::Windows => WIN_EXE,
         Target::MacOS => "libwitchtime.dylib",
         Target::Linux | Target::Android => "libwitchtime.so",
     };
@@ -953,7 +955,7 @@ pub fn has_prebuilt(repo: &Path) -> bool {
 /// System32 (the Media Foundation DLLs are missing from Windows N editions without the Media Feature Pack).
 pub fn prebuilt_missing(repo: &Path) -> Vec<String> {
     if cfg!(windows) {
-        let exe = repo.join(PREBUILT).join("witch-time-game.exe");
+        let exe = repo.join(PREBUILT).join(WIN_EXE);
         let sys = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into())).join("System32");
         return pe_imports(&fs::read(exe).unwrap_or_default())
             .into_iter()

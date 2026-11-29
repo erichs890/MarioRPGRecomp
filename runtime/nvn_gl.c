@@ -4711,6 +4711,26 @@ static void tex_write_texels(Ctx *c) {                 /* (texture, view, region
     if (strstr(hostfn_current_name(), "Strided")) j.row_stride = (int64_t)A4;
     gl_run(g_rb->write_texels, &j);
 }
+/* [stella] para nnmovie_mf.c (saida do decodificador de video direto numa textura do jogo).
+ * nvn_host_texture_info: 1 e as dimensoes / formato NVN se `tex` e uma textura que este back end conhece.
+ * nvn_host_write_texels: escreve w x h texels (no formato da propria textura) a partir do canto (0, 0), nivel 0. */
+int nvn_host_texture_info(uint64_t tex, int *w, int *h, int *fmt) {
+    MEMORY_BASIC_INFORMATION mi;
+    if (tex < 0x10000 || (tex & 7) || !VirtualQuery((void *)(uintptr_t)tex, &mi, sizeof mi) || mi.State != MEM_COMMIT || (mi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return 0;
+    Tex *t = hobj(tex, K_TEX);
+    if (!t) return 0;
+    *w = (int)t->b.width; *h = (int)t->b.height; *fmt = (int)t->b.format;
+    return 1;
+}
+void nvn_host_write_texels(uint64_t tex, int w, int h, const void *data) {
+    Tex *t = hobj(tex, K_TEX);
+    WriteJob j;
+    if (!t || !data) return;
+    memset(&j, 0, sizeof j);
+    j.tex = t; j.data = data;
+    j.region[3] = w; j.region[4] = h; j.region[5] = 1;
+    gl_run(g_rb->write_texels, &j);
+}
 static void tex_flush_texels(Ctx *c) { Tex *t = hobj(A0, K_TEX); if (t) t->dirty = 1; }
 
 #define TV ((View *)P(A0))

@@ -160,3 +160,14 @@ Alterações em arquivos copiados (marcadas `[stella]`):
 - `runtime/nvn_vk_draw.c`: ignora, por enquanto, os `OP_TEXTURES` de binds separados.
 - `runtime/nvn_front.h`: só um comentário.
 - Arquivo novo (próprio): `tools/mxdis.py`.
+
+### 2026-11-28 — vídeo VP9 em modo "quadro cru" com saída em textura; nome do executável
+
+- `runtime/nnmovie_mf.c`: bloco `[stella]` (`raw_open`, `raw_decode`, `raw_to_texture`); `Configure` sem Extractor
+  abre a libavcodec; buffers de entrada reais; `GetOutputBuffer` escreve na textura quando o formato é 3;
+  `movie::Buffer::SetDataAndCapacity / Base / Capacity / Data`, cópia de `MediaData`, `FindRect`,
+  `movie::CreateVp9DecoderConfigurationData`.
+- `runtime/nvn_gl.c`: `nvn_host_texture_info`, `nvn_host_write_texels` (para o decodificador de vídeo).
+- `tools/wtbuild/src/link.rs`, `setup.rs`, `target.rs`: o programa no Windows chama-se `mario-rpg-recomp.exe`
+  (constante `WIN_EXE`); `runtime/display.c` e `runtime/nnaudio.c` aceitam os dois nomes para janela visível e som.
+- `tools/disasm.py` (próprio): opção `--elf <módulo>`.

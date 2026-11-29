@@ -1012,7 +1012,7 @@ fn step_compile(cx: &mut Ctx) -> Result<(), Fail> {
 
 fn link_outputs(t: Target) -> &'static [&'static str] {
     match t {
-        Target::Windows => &["game.dll", "witch-time-game.exe"],
+        Target::Windows => &["game.dll", crate::link::WIN_EXE],
         Target::MacOS => &["game.dylib", "libwitchtime.dylib", "witch-time-game"],
         Target::Linux | Target::Android => &["game.so", "libwitchtime.so", "witch-time-game"],
     }

@@ -434,7 +434,7 @@ static DWORD WINAPI window_thread(LPVOID arg) {
     char exe[MAX_PATH] = "";
     GetModuleFileNameA(NULL, exe, sizeof exe);
     const char *base = strrchr(exe, '\\') ? strrchr(exe, '\\') + 1 : exe, *show = getenv("WT_SHOW");
-    int visible = show ? atoi(show) != 0 : !_stricmp(base, "witch-time-game.exe");   /* [Recomps#1] our exe: on screen (WT_SHOW=0 hides) */
+    int visible = show ? atoi(show) != 0 : (!_stricmp(base, "witch-time-game.exe") || !_stricmp(base, "mario-rpg-recomp.exe"));   /* [stella] o nosso nome */   /* [Recomps#1] our exe: on screen (WT_SHOW=0 hides) */
     snprintf(g_title, sizeof g_title, "%s", getenv("WT_TITLE") ? getenv("WT_TITLE") : "Witch Time");   /* [witchtime] window title */
     if (visible)
         g_hwnd = CreateWindowExA(go->window_mode == 2 ? WS_EX_TOPMOST : 0, wc.lpszClassName, g_title, style | WS_VISIBLE, px, py, r.right - r.left,

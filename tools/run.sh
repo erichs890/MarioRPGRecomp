@@ -13,5 +13,5 @@ tools/wtbuild/target/release/wtbuild.exe setup --only link > build/link_run.log 
 mkdir -p build/run && cd build/run
 # WT_STRICT=report: lista imports sem handler em vez de parar no primeiro.
 env WT_STRICT=report WT_ROMFS="$(cygpath -m "$ROOT/targets/romfs")" "$@" \
-    timeout $((SECS + 30)) ../witch-time-game.exe ../../targets/exefs/main.elf "$SECS" > ../run.log 2>&1
+    timeout $((SECS + 30)) ../mario-rpg-recomp.exe ../../targets/exefs/main.elf "$SECS" > ../run.log 2>&1
 echo "exit=$?" >> ../run.log

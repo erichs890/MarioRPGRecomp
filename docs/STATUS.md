@@ -18,11 +18,11 @@ _Última atualização: 2026-11-28 (sessão 1, fim)_
 | # | Marco                                   | Estado | Data / evidência |
 |---|-----------------------------------------|--------|------------------|
 | 1 | `verify` aceita a build e `convert` gera os ELFs | ✅ | 2026-11-27: `verify: OK — build 1.0.1 / main 97f9664c…`; dump falso → `RECUSADO`; `tests/test_convert.py` → `convert: OK` (4 ELFs, `nnMain @ 0x62df30`) |
-| 2 | `lift` + `compile` + `link` → executável | ✅ | 2026-11-28: `link: ok` — `build/game.dll` 202 MB (752 objetos), `build/witch-time-game.exe` 7,4 MB, `build/wt_glslang.dll` |
+| 2 | `lift` + `compile` + `link` → executável | ✅ | 2026-11-28: `link: ok` — `build/game.dll` 202 MB (752 objetos), `build/witch-time-game.exe` 7,4 MB (hoje `build/mario-rpg-recomp.exe`), `build/wt_glslang.dll` |
 | 3 | Chega em `nnMain` sem crash             | ✅ | 2026-11-28: log `[phase 2] 288 static constructors` → `[phase 3] nnMain` (`build/run.log`); `nnMain` roda centenas de chamadas antes de parar |
 | 4 | Unity inicializa                        | ✅ | 2026-11-28: com o GC ligado a engine inicializa, roda C# (exceções capturadas), faz coletas, lê as tabelas do jogo e o catálogo de Addressables e entra no laço principal (`build/run.log`) |
 | 5 | Primeiro frame via Vulkan               | parcial | 2026-11-28: primeira imagem real (tela "Loading..." do jogo) pelo renderizador **OpenGL** herdado (`WT_RENDERER=gl`); o Vulkan ainda para no primeiro draw |
-| 6 | Logos / título com áudio                | — | |
+| 6 | Logos / título com áudio                | parcial | 2026-11-28: tela de título, menu de dificuldade e vídeo de abertura aparecem (OpenGL); som não conferido e o jogo avança sozinho (ver abaixo) |
 | 7 | Controle do Mario no mapa               | — | |
 | 8 | Batalha completa                        | — | |
 | 9 | Salvar e carregar                       | — | |
@@ -187,36 +187,44 @@ dados do cabeçalho. Limite do teste: `tools/lifter-check` (comparação contra 
 
 
 
-**Onde está parado agora — primeira imagem (OpenGL): a tela "Loading..." do jogo**
+| 20 | tela preta depois do "Loading...": `movie::CreateVp9DecoderConfigurationData` sem handler, chamado sem parar | os vídeos são `.usm` com VP9; quem os lê é o CRI Sofdec dentro do jogo, que entrega **quadros comprimidos** ao `movie::Decoder` e pede a saída numa **textura** (formato 3, modo 2; `subsdk0 0x11b9b8`, `main 0x151fa40`). O runtime herdado só conhecia o esquema de B3 (o Extractor dele lê o arquivo) com saída NV12 em memória | modo "quadro cru" em `runtime/nnmovie_mf.c`: buffers de entrada reais, VP9 pela libavcodec, quadro convertido para RGBA e escrito na textura do jogo pelo renderizador |
 
-`tools/run.sh 14 WT_RENDERER=gl WT_SHOT=1 WT_SHOT_EVERY=60` grava `build/run/frame_<n>.bmp`. Os quadros 60 e 120
-mostram a tela de carregamento do jogo: fundo preto, o texto "Loading..." e o ícone animado no canto inferior
-direito, desenhados corretamente (3 draws por quadro, 0 pulados). Do quadro 180 em diante a tela fica preta: o jogo
-passa para o vídeo de abertura, que não é decodificado.
+**Onde está parado agora — título, menu e vídeo de abertura aparecem (OpenGL)**
 
-Isso é o **renderizador OpenGL herdado**. O Vulkan (padrão, e o alvo do marco 5) ainda não trata os binds
-separados: `nvn_vk_draw.c` os ignora de propósito (`a[0] >= 6`) e para no primeiro draw sem shader.
+`tools/run.sh 30 WT_RENDERER=gl WT_SHOT=1 WT_SHOT_EVERY=120` (o executável agora é `build/mario-rpg-recomp.exe`):
+- quadro 240: tela de título (logotipo e castelo);
+- quadro 480: menu "Choose a difficulty mode to start in." com os botões Breezy / Normal e o cursor — interface
+  desenhada em tempo real, texto nítido;
+- quadros 1320 e 1440: o vídeo de abertura (1920x1080) tocando.
+Log: `movie: modo cru: primeiro quadro decodificado (1920x1080, pacote de 138110 bytes)`, `saida em textura: textura
+... de 1920x1088 formato NVN 0x25`, 309 quadros entregues no primeiro vídeo; `nn::audio: ... 6 s with sound`.
+
+Pontos a conferir antes de dar o marco 6 por alcançado:
+- **o jogo avançou sozinho** do título para o menu e para a abertura, sem ninguém apertar nada. Hipótese: o estado
+  do controle devolvido por `GetNpadStates` tem algum botão ligado (layout da struct ou o teclado virtual do runtime);
+- **som**: o runtime contou 6 s de áudio não nulo, mas ninguém ouviu; a música em Opus sai em silêncio sem a libopus;
+- só o renderizador OpenGL foi usado. O Vulkan (padrão) ainda ignora os binds separados e para no primeiro draw.
 
 O que falta, em ordem:
-1. **Vídeo de abertura** — `movie::CreateVp9DecoderConfigurationData` sem handler (chamado sem parar); o vídeo é
-   **VP9** e o jogo pede saída no formato 3, o runtime herdado só produz NV12 (4). Corrige a hipótese H2: não é H.264.
-   Sem isso o jogo não sai da abertura.
-2. **Vulkan**: levar os pares separados para `nvn_vk_draw.c` (samplers nomeados no conjunto 1; a lista de pares
-   já sai do tradutor em `MxOut.nsep / sep_tex / sep_smp`).
-3. **Shaders restantes**: programa #35 (`TEX (b)` cujo registrador de handle não vem do padrão `MOV`/`LOP.OR`);
-   as outras formas `(b)` (`TLD`, `TLD4`, `TXD`, `TMML`) ainda falham com o próprio nome; compute com
-   "texture handle at constant buffer word 72"; texturas de formato inteiro por pares separados não são marcadas.
-4. **Imports sem handler já chamados** (11): `nn::time::ToPosixTime`, `std::chrono::system_clock::now`,
-   `nn::os::InitializeTimerEvent` / `StartPeriodicTimerEvent` / `WaitTimerEvent` (uma thread gira em falso),
-   vibração (`VibrationMixer::SetMixMode`, `VibrationNodeConnection::Connect`, `VibrationNode::Update`,
-   `VibrationPlayer::Stop`, `ParseVibrationFile`).
-5. **Áudio sem som**: os buffers chegam zerados; falta a libopus (`nn::codec: libopus NOT FOUND`) e/ou o jogo
-   ainda não tocou nada. O AudioRenderer (34 imports) ainda não foi alcançado.
-6. **NVN**: `nvnCommandBufferSetControlMemoryCallbackEnabled` e `nvnCommandBufferSetProvokingVertexMode`.
-7. `FreeAddressRegion` recebe o endereço alinhado, não a base da reserva: o `VirtualFree` falha em silêncio.
+1. **Entrada**: entender por que o jogo avança sozinho (acima) e conferir o controle de verdade.
+2. **Vulkan**: levar os pares separados para `nvn_vk_draw.c` (a lista sai do tradutor em `MxOut.nsep / sep_tex / sep_smp`).
+3. **Shaders restantes**: 1 draw pulado por quadro em algumas cenas (programa cujo handle não vem do padrão
+   `MOV`/`LOP.OR`); formas `TLD (b)`, `TLD4 (b)`, `TXD (b)`, `TMML (b)`; compute com "texture handle at constant
+   buffer word 72"; texturas de formato inteiro por pares separados.
+4. **Imports sem handler já chamados**: `nn::time::ToPosixTime`, `std::chrono::system_clock::now`, `TimerEvent`
+   (`Initialize` / `StartPeriodic` / `Wait`: uma thread gira em falso), vibração (`VibrationMixer::SetMixMode`,
+   `VibrationNodeConnection::Connect` / `GetModulation`, `VibrationNode::Update`, `VibrationPlayer::Play` / `Stop` /
+   `SetVibrationFileAddress`, `ParseVibrationFile`), `nn::cstd::IsNan` / `IsInf`,
+   `StandardAllocator::GetAllocatableSize`.
+5. **Áudio**: libopus ausente (`HardwareOpusMultiStreamDecoder::Initialize(48000 Hz, 2 canais...)`: silêncio); o
+   AudioRenderer (34 imports) ainda não foi alcançado.
+6. **Vídeo**: o decodificador não respeita tempo de apresentação (entrega 1 quadro por pacote assim que chega);
+   a textura tem 1088 linhas e o quadro 1080 (escrevemos só a região do quadro).
+7. **NVN**: `nvnCommandBufferSetControlMemoryCallbackEnabled` e `nvnCommandBufferSetProvokingVertexMode`.
+8. `FreeAddressRegion` recebe o endereço alinhado, não a base da reserva: o `VirtualFree` falha em silêncio.
 
-Hipóteses desta etapa (sem console para conferir): as bases 90 e 346 das tabelas de textura e sampler separados em
-`c2` vêm só de dois shaders despejados; em `TXQ (b)` o handle está no registrador dos bits 8..15 e o nível no seguinte.
+Hipóteses desta etapa e das anteriores (sem console para conferir): bases 90 e 346 das tabelas de textura e sampler
+separados em `c2`; em `TXQ (b)` o handle no registrador dos bits 8..15; a textura de saída do vídeo ser sempre RGBA8.
 
 Limites conhecidos do suporte ao GC (comentados em `runtime/os_threads.c`):
 - uma thread que fique ~100 ms sem chamar nenhum import é congelada pelo Windows (plano B) e o `Ctx` pode estar
@@ -227,9 +235,11 @@ Limite do `setjmp`: os registros são por thread e limpos pela posição da pilh
 o `longjmp` não foram testadas.
 
 Ferramentas de depuração e análise (`[stella]`):
-- `tools/disasm.py`: desmonta um trecho do `main` com o nome dos imports em cada chamada (`--callers` lista quem chama);
+- `tools/disasm.py`: desmonta um trecho de um módulo do jogo com o nome dos imports em cada chamada (`--callers`
+  lista quem chama; `--elf subsdk0` escolhe o módulo);
 - `tools/mxdis.py`: lista as instruções de um shader despejado com `WT_SHADERDUMP=<pasta>`;
 - `WT_SHOT=<n>` / `WT_SHOT_EVERY=<k>` (herdado): grava quadros apresentados em `build/run/frame_<n>.bmp`;
+- `WT_MOVIE_LOG=1` (herdado): uma linha por chamada do decodificador de vídeo;
 - numa violação de acesso, o relatório diz de quem é a memória (região e, se for o heap do host, o bloco mais próximo);
 - `WT_CRASH_DUMP="21:4,@7103a9e8c8:2"`: despeja N palavras a partir de `xR` ou de um endereço absoluto;
 - `WT_TRACE_RET=lo:hi` (hex): lista os imports que devolvem endereço na faixa;
@@ -264,7 +274,7 @@ Nada foi compilado ainda (marco 2 continua aberto).
 ## Perguntas abertas / hipóteses
 
 - H1: a versão é 1.0.1 (string em `globalgamemanagers`) — confirmar com UnityPy.
-- H2: o `main` importa 31 símbolos `movie::` (Extractor/Decoder) do `subsdk0` →
+- H2 (**refutada em 2026-11-28**: os vídeos são VP9 e o CRI entrega quadros crus ao `movie::Decoder`): o `main` importa 31 símbolos `movie::` (Extractor/Decoder) do `subsdk0` →
   hipótese: CRI demultiplexa o USM e o H.264 vai para `movie::Decoder`. Confirmar
   achando os call sites (Fase 2/7).
 - H3: os 6 imports não resolvidos do `main` são weak.
@@ -272,9 +282,8 @@ Nada foi compilado ainda (marco 2 continua aberto).
 
 ## Próximos 3 passos
 
-1. **Vídeo de abertura**: `movie::CreateVp9DecoderConfigurationData` e a saída no formato 3 (VP9 via FFmpeg) —
-   sem isso o jogo não passa da abertura. Antes, ver com `tools/disasm.py --callers` o que o jogo faz com o resultado.
-2. **Pares separados no Vulkan** (`nvn_vk_draw.c`), para o primeiro quadro pelo renderizador padrão (marco 5), e os
-   shaders que ainda falham (programa #35, formas `TLD (b)` etc.).
-3. Os 11 imports sem handler (relógio, `TimerEvent`, vibração); capítulos 4 (lifter) e 5 (HLE), e agora um 6 (GPU:
-   NVN, shaders Maxwell, texturas separadas) — o material está nesta página e continua devendo.
+1. **Entrada**: descobrir por que o jogo sai do título sozinho (conferir a struct que `GetNpadStates` preenche contra
+   o que o jogo lê em `main 0x6d2a30`) e testar o controle/teclado de verdade — é o que falta para "controlar o Mario".
+2. **Pares separados no Vulkan** (`nvn_vk_draw.c`), para o renderizador padrão, e os shaders que ainda falham.
+3. Imports sem handler (relógio, `TimerEvent`, vibração) e som (libopus); capítulos 4 (lifter), 5 (HLE) e 6 (GPU e
+   vídeo) — o material está nesta página e continua devendo.

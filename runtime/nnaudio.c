@@ -350,7 +350,7 @@ static void audio_OpenDefaultAudioOut(Ctx *c) {       /* (AudioOut *, nn::os::Sy
             base = strrchr(exe, '/') ? strrchr(exe, '/') + 1 : exe;      /* Linux: witch-time-game, a / path */
             int percent = vol ? atoi(vol) : !strcmp(base, "witch-time-game") ? 100 : 0;
 #else
-            int percent = vol ? atoi(vol) : !_stricmp(base, "witch-time-game.exe") ? 100 : 0;   /* [Recomps#1] our exe is audible */
+            int percent = vol ? atoi(vol) : (!_stricmp(base, "witch-time-game.exe") || !_stricmp(base, "mario-rpg-recomp.exe")) ? 100 : 0;   /* [stella] o nosso nome */   /* [Recomps#1] our exe is audible */
 #endif
             if (percent < 0) percent = 0;
             if (percent > 100) percent = 100;
