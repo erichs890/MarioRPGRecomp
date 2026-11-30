@@ -347,6 +347,22 @@ batalha, por roteiro:
   é o que mais pode sentir), vídeos, taxas acima de 120 e monitores que não são múltiplos de 60. A opção de taxa no
   menu F1 herdado também não foi testada. Ninguém jogou a 120 ainda: só roteiro e capturas.
 
+### Resolução interna acima de 1080p (2026-11-29)
+
+`resolution_scale` em `config/graphics.ini` (0.25 a 3.0; `WT_VK_SCALE` vence). A textura da janela do jogo é 1920x1080
+(log `nvn_vk_scale: screen size`), então 1.0 = 1080p, 1.33 = 1440p, 2.0 = 3840x2160. Funcionou **sem mudar código**: o
+mecanismo herdado classifica os alvos pelo tamanho (o da janela e suas metades), não por nomes do Bayonetta.
+
+Medido com escala 2.0 e `frame_rate = 120`, do título à primeira batalha, por roteiro:
+- 117,8 a 120,7 fps (o mesmo trecho de carga a 106,1), 0 falhas de chamada Vulkan;
+- 41 imagens feitas em 4K, 951 MB de memória de vídeo a mais;
+- a janela (1600x900 aqui) recebe o quadro 4K reduzido: é superamostragem. Na captura ampliada, as bordas dos ladrilhos
+  do chão saem em degraus a 1.0 e lisas a 2.0; o HUD fica igual.
+
+Não conferido: janela em tela cheia num monitor 4K (aí os pixels a mais chegam à tela, em vez de só suavizar), escalas
+intermediárias, vídeos e cutscenes, efeitos que leem a posição do pixel (o log diz que nenhum estágio de fragmento
+precisou de tradução nova nesta rodada: os 88 já estavam no cache), `upscaler`, HDR e proporções fora de 16:9.
+
 ## Fase 4 — primeira medição (adiantada, 2026-11-28)
 
 `wtbuild` da referência compilado sem alterações e rodado no nosso `main`
@@ -383,6 +399,6 @@ Nada foi compilado ainda (marco 2 continua aberto).
    em texto; remontar os textos na hora quando o dispositivo muda.
 2. Vulkan sem `WT_VK_MISSING=warn` (`SetViewportSwizzles`, escrita de texels que falta, `CopyTextureToTexture` na
    mesma textura, `sampler2DMS`); troca de texturas também no OpenGL; testar um mod de modelo (`.bundle`).
-   Junto: jogar a 120 fps e conferir golpes cronometrados, cutscenes e vídeos; depois `resolution_scale` (1440p/4K).
+   Junto: jogar a 120 fps e conferir golpes cronometrados, cutscenes e vídeos; tela cheia em monitor 4K e ultrawide (`aspect_ratio`).
 3. Capítulos 4 (lifter), 5 (HLE), 6 (GPU e vídeo) e um 7 (recursos de PC: ícones, música, mods) — o material está
    nesta página e continua devendo; data do save (1970).
