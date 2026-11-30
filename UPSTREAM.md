@@ -213,3 +213,8 @@ Alterações em arquivos copiados (marcadas `[stella]`):
 - `tools/wtbuild/src/link.rs`: `game_stella_btn` na lista de exportados do `game.dll`.
 - `runtime/stella_prompts.c` (próprio): preenche `game_stella_btn`; saiu a troca dentro do `.tbl`.
 - `runtime/nnfs.c`: retirada a chamada a `stella_prompts_file` em `fs_OpenFile`.
+
+### 2026-11-29 — 120 fps
+
+- `runtime/display.c`: o evento de vsync do jogo é sinalizado a cada tick (`frame_rate`), não mais fixo a 60 Hz quando a
+  taxa passa de 60; `WT_VSYNC_60=1` mantém o comportamento herdado.

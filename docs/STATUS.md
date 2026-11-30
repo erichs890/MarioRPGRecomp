@@ -326,6 +326,27 @@ decodificava com `libopus-0.dll` (ausente → silêncio). Agora, sem a libopus, 
   Addressables pode conferir CRC);
 - launcher: botões "Pasta de mods" e "Controles (.ini)".
 
+### 120 fps (2026-11-29)
+
+`frame_rate = 120` em `config/graphics.ini` (30 a 960; padrão 60). Medido num monitor de 120 Hz, do título à primeira
+batalha, por roteiro:
+
+| Rodada | Quadros por segundo (log `nvn_vk: frames`) | Observação |
+|---|---|---|
+| `frame_rate = 60` | 60,0 | referência |
+| `frame_rate = 120`, antes da correção | 60,0 | 2772 quadros "atrasados": o runtime marcava 120, o jogo entregava 60 |
+| `frame_rate = 120`, depois | 117,8 a 120,8 (um trecho de carga a 107,9) | 5610 quadros no tick, 116 atrasados |
+
+- **Causa**: a Unity do Switch segura cada quadro esperando o evento de `nn::vi::GetDisplayVsyncEvent`; o relógio herdado
+  (`display.c`) sinalizava esse evento sempre a 60 Hz (no Bayonetta ele só conta refreshes). Agora o evento acompanha o
+  tick; `WT_VSYNC_60=1` volta ao herdado.
+- **Velocidade**: capturas no mesmo segundo a 60 e a 120 mostram a mesma cena (sala aos 30 s, batalha aos 45 s). Aos
+  40 s a rodada a 120 estava um pouco adiante (menu da batalha já aberto). **Hipótese**: alguma espera ou transição
+  contada em quadros, não em tempo; não localizada.
+- Não conferido: física (`FixedUpdate`), sincronia das cutscenes com o som, janelas de tempo dos golpes (o "timed hit"
+  é o que mais pode sentir), vídeos, taxas acima de 120 e monitores que não são múltiplos de 60. A opção de taxa no
+  menu F1 herdado também não foi testada. Ninguém jogou a 120 ainda: só roteiro e capturas.
+
 ## Fase 4 — primeira medição (adiantada, 2026-11-28)
 
 `wtbuild` da referência compilado sem alterações e rodado no nosso `main`
@@ -362,5 +383,6 @@ Nada foi compilado ainda (marco 2 continua aberto).
    em texto; remontar os textos na hora quando o dispositivo muda.
 2. Vulkan sem `WT_VK_MISSING=warn` (`SetViewportSwizzles`, escrita de texels que falta, `CopyTextureToTexture` na
    mesma textura, `sampler2DMS`); troca de texturas também no OpenGL; testar um mod de modelo (`.bundle`).
+   Junto: jogar a 120 fps e conferir golpes cronometrados, cutscenes e vídeos; depois `resolution_scale` (1440p/4K).
 3. Capítulos 4 (lifter), 5 (HLE), 6 (GPU e vídeo) e um 7 (recursos de PC: ícones, música, mods) — o material está
    nesta página e continua devendo; data do save (1970).

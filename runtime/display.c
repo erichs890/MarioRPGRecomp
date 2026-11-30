@@ -885,7 +885,12 @@ static DWORD WINAPI vsync_thread(LPVOID arg) {
             }
             {   /* [Recomps#1] the guest's vsync event at 60 per second whatever the tick rate (its VSync Count Thread counts them) */
                 static LONG64 sig60 = -1;
-                LONG64 c60 = g_pace_hz > 60 ? n * 60 / g_pace_hz : n;
+                /* [stella] A Unity do Switch segura cada quadro esperando ESTE evento (um sinal = um quadro liberado), entao
+                 * com ele a 60 Hz o jogo nunca passa de 60 fps, por mais rapido que o runtime marque o passo. Aqui o evento
+                 * acompanha o tick (frame_rate). WT_VSYNC_60=1 volta ao comportamento herdado (60 sinais por segundo). */
+                static int ev60 = -1;
+                if (ev60 < 0) { const char *e = getenv("WT_VSYNC_60"); ev60 = e && atoi(e); }
+                LONG64 c60 = g_pace_hz > 60 && ev60 ? n * 60 / g_pace_hz : n;
                 if (g_vsync_event && c60 != sig60) { os_signal_event(g_vsync_event); InterlockedIncrement64(&g_vsync_signals); }
                 sig60 = c60;
             }
