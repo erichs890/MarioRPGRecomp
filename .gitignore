@@ -49,6 +49,8 @@ Thumbs.db
 /config/graphics.ini.bak
 /config/controllers.ini
 /config/mods.ini
+# onde está o dump de cada pessoa (caminhos locais), gravado pelo launcher
+/config/launcher.ini
 /mario-rpg-launcher.exe
 /mario-rpg-launcher.antigo.exe
 

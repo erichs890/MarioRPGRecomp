@@ -363,6 +363,21 @@ Não conferido: janela em tela cheia num monitor 4K (aí os pixels a mais chegam
 intermediárias, vídeos e cutscenes, efeitos que leem a posição do pixel (o log diz que nenhum estágio de fragmento
 precisou de tradução nova nesta rodada: os 88 já estavam no cache), `upscaler`, HDR e proporções fora de 16:9.
 
+### Launcher em três passos (2026-12-17)
+
+`tools/launcher/launcher.c` foi refeito (código próprio, C + API do Windows; formas pela GDI+, textos pela GDI):
+1. **Seus arquivos do jogo**: lista `exefs\main`, `main.npdm`, `rtld`, `sdk`, `subsdk0` e `romfs\Data`, cada um com
+   seu estado. No `main` lê o cabeçalho: sem `NSO0` no começo = não extraído (não tentamos abrir); build ID em `0x40`
+   diferente de `97f9664c...` = outra versão. As pastas ficam em `config/launcher.ini` (ignorado); se exefs e romfs não
+   estão lado a lado, o launcher monta `dump\` com duas junções do NTFS.
+2. **Construir**: barra e nome da etapa lidos das linhas `[i/9]` do wtbuild; sem o `wtbuild.exe`, roda antes
+   `cargo build --release`.
+3. **Jogar**: quadros por segundo e resolução gravam `frame_rate` / `resolution_scale` em `config/graphics.ini`.
+
+A arte do cabeçalho (céu, estrelas, pinheiros) é desenhada por código: nenhuma imagem do jogo entra no repositório.
+Conferido na tela: os estados "tudo pronto" e "faltam arquivos". **Não conferido**: escolher pastas pela janela do
+Windows, o caminho das junções, o `cargo build` num clone novo e um build inteiro disparado por este launcher.
+
 ## Fase 4 — primeira medição (adiantada, 2026-11-28)
 
 `wtbuild` da referência compilado sem alterações e rodado no nosso `main`
