@@ -38,3 +38,4 @@ elease\wtbuild.exe setup --dump 0100BC0018138000 --only lift
 
 GPL-3.0 (o projeto vai reaproveitar lifter e runtime do Witch-Time, que é GPL-3.0).
 Veja [`NOTICE.md`](NOTICE.md).
+"# MarioRPGRecomp" 
